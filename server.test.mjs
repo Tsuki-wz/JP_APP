@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { aiErrorMessage, createAppServer, DEFAULT_EXTRACTION_PROMPT, filterVocabularyItems, openAIBaseUrl, parseJsonContent } from "./server.mjs";
 import { selectedPages } from "./public/page-range.mjs";
 import { bookName, wordsForBook } from "./public/library.mjs";
-import { dueWords, nextIntervalDays, scheduleReview } from "./public/review.mjs";
+import { dueWords, matchesStudyAnswer, nextIntervalDays, normalizeJapaneseWord, normalizeKana, scheduleReview } from "./public/review.mjs";
 import { parseCsvRows, parseVocabularyCsv } from "./public/csv.mjs";
-import { dailyStudyStats } from "./public/stats.mjs";
+import { dailyStudyStats, vocabularyProgress } from "./public/stats.mjs";
 import { mergeVocabulary } from "./public/backup.mjs";
 
 test("normalizes OpenAI SDK base URLs with or without a v1 suffix", () => {
@@ -116,6 +116,16 @@ test("counts unique words reviewed today using the local calendar day", () => {
   ], now), { reviewedToday: 2 });
 });
 
+test("reports reviewed vocabulary progress without calling it mastery", () => {
+  assert.deepEqual(vocabularyProgress([
+    { reviewCount: 0 },
+    { reviewCount: 1 },
+    { reviewCount: 4 },
+    {},
+  ]), { total: 4, reviewed: 2, percentage: 50 });
+  assert.deepEqual(vocabularyProgress([]), { total: 0, reviewed: 0, percentage: 0 });
+});
+
 test("spaces reviews according to recall quality and increases successful intervals", () => {
   const now = 1_000;
   assert.equal(nextIntervalDays({}, "again"), 1);
@@ -141,6 +151,17 @@ test("spaces reviews according to recall quality and increases successful interv
   assert.equal(scheduleReview({ needsPractice: true }, "good", now).needsPractice, false);
   assert.equal(scheduleReview({ needsPractice: true }, "hard", now).needsPractice, true);
   assert.throws(() => nextIntervalDays({}, "unknown"), /Unknown review rating/);
+});
+
+test("matches Japanese writing answers across kana scripts and full-width variants", () => {
+  assert.equal(normalizeKana("カタカナ"), normalizeKana("かたかな"));
+  assert.equal(normalizeKana("ｶﾀｶﾅ"), normalizeKana("かたかな"));
+  assert.equal(normalizeKana("べん きょう"), normalizeKana("ベンキョウ"));
+  assert.equal(normalizeJapaneseWord(" ソフトウェア　エンジニア "), "ソフトウェアエンジニア");
+  assert.equal(matchesStudyAnswer("kanji_to_kana", "ベンキョウ", "べんきょう"), true);
+  assert.equal(matchesStudyAnswer("meaning_to_word", "ねこ", "猫"), false);
+  assert.equal(matchesStudyAnswer("meaning_to_word", "ＡＢＣ", "ABC"), true);
+  assert.equal(matchesStudyAnswer("kanji_to_kana", "ねこ", ""), false);
 });
 
 test("builds a due review queue across all books and sorts by due time", () => {

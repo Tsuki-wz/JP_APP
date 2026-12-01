@@ -6,6 +6,24 @@ export function dueWords(words, now = Date.now()) {
     .sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
 }
 
+export function normalizeKana(value) {
+  return String(value ?? "")
+    .normalize("NFKC")
+    .replace(/\s+/g, "")
+    .replace(/[\u30a1-\u30f6\u30fd\u30fe]/g, (character) => String.fromCharCode(character.charCodeAt(0) - 0x60))
+    .normalize("NFC");
+}
+
+export function normalizeJapaneseWord(value) {
+  return String(value ?? "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+}
+
+export function matchesStudyAnswer(mode, answer, expected) {
+  const normalize = mode === "kanji_to_kana" ? normalizeKana : normalizeJapaneseWord;
+  const normalizedExpected = normalize(expected);
+  return Boolean(normalizedExpected) && normalize(answer) === normalizedExpected;
+}
+
 export function nextIntervalDays(word, rating) {
   const previous = Number.isFinite(word.intervalDays) ? Math.max(0, word.intervalDays) : 0;
   if (rating === "again") return 1;

@@ -1,9 +1,9 @@
 import * as pdfjsLib from "/vendor/pdf.mjs";
 import { selectedPages } from "/page-range.mjs";
 import { bookName, wordsForBook } from "/library.mjs";
-import { dueWords, nextIntervalDays, scheduleReview } from "/review.mjs";
+import { dueWords, matchesStudyAnswer, nextIntervalDays, scheduleReview } from "/review.mjs";
 import { parseVocabularyCsv } from "/csv.mjs";
-import { dailyStudyStats } from "/stats.mjs";
+import { dailyStudyStats, vocabularyProgress } from "/stats.mjs";
 import { mergeVocabulary } from "/backup.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.mjs";
@@ -15,8 +15,8 @@ const elements = Object.fromEntries([
   "settings-message", "api-type", "api-base-url", "api-model", "api-key", "api-prompt", "pdf-input", "csv-input", "backup-input",
   "page-range", "import-panel", "import-title", "import-status", "import-progress",
   "import-progress-bar", "review-area", "cancel-import", "lesson-list",
-  "total-count", "due-count", "empty-library", "clear-library", "book-select-label", "book-select",
-  "study-title", "study-counter", "study-direction", "review-due", "review-all-due", "review-missed",
+  "total-count", "reviewed-count", "due-count", "empty-library", "clear-library", "add-word", "book-select-label", "book-select",
+  "study-title", "study-counter", "study-mode", "study-direction", "study-direction-label", "review-due", "review-all-due", "review-missed",
   "study-content", "export-button", "daily-progress-label", "daily-progress", "daily-goal-input",
   "save-daily-goal", "daily-goal-status", "storage-status", "export-legacy-button",
 ].map((id) => [id, document.getElementById(id)]));
@@ -35,6 +35,8 @@ let savingWords = false;
 let activeBook = "";
 let activeLesson = "";
 let studyDirection = "jp_to_cn";
+let trainingMode = "flashcard";
+let writingAttempt = null;
 let studyWords = [];
 let studyIndex = 0;
 let studyMode = "lesson";
@@ -153,8 +155,10 @@ function renderLibrary() {
   const due = bookWords.filter((word) => !word.dueAt || word.dueAt <= now).length;
   const allDue = dueWords(words, now).length;
   const missed = bookWords.filter((word) => word.needsPractice).length;
+  const bookProgress = vocabularyProgress(bookWords);
   const { reviewedToday } = dailyStudyStats(words);
   elements["total-count"].textContent = String(bookWords.length);
+  elements["reviewed-count"].textContent = String(bookProgress.reviewed);
   elements["due-count"].textContent = String(due);
   elements["review-all-due"].textContent = `全教材混合复习 · ${allDue}`;
   elements["review-all-due"].disabled = allDue === 0;
@@ -167,8 +171,9 @@ function renderLibrary() {
   elements["empty-library"].hidden = lessons.length > 0;
   elements["clear-library"].hidden = words.length === 0;
   elements["lesson-list"].innerHTML = lessons.map((lesson) => {
-    const count = bookWords.filter((word) => lessonName(word) === lesson).length;
-    return `<button class="lesson-item ${lesson === activeLesson ? "active" : ""}" type="button" data-lesson="${escapeHtml(lesson)}"><span>${escapeHtml(lesson)}</span><span>${count} 词</span></button>`;
+    const lessonWords = bookWords.filter((word) => lessonName(word) === lesson);
+    const progress = vocabularyProgress(lessonWords);
+    return `<button class="lesson-item ${lesson === activeLesson ? "active" : ""}" type="button" data-lesson="${escapeHtml(lesson)}"><span class="lesson-item-copy"><strong>${escapeHtml(lesson)}</strong><small>${progress.reviewed}/${progress.total} 已复习</small></span><span class="lesson-item-percent">${progress.percentage}%</span></button>`;
   }).join("");
   elements["lesson-list"].querySelectorAll("[data-lesson]").forEach((button) => {
     button.addEventListener("click", () => startStudy(button.dataset.lesson));
@@ -178,6 +183,7 @@ function renderLibrary() {
 function startStudy(lesson) {
   activeLesson = lesson;
   studyMode = "lesson";
+  writingAttempt = null;
   studyWords = wordsForBook(words, activeBook).filter((word) => lessonName(word) === lesson);
   studyIndex = 0;
   renderLibrary();
@@ -187,6 +193,7 @@ function startStudy(lesson) {
 function startDueStudy() {
   activeLesson = "今日复习";
   studyMode = "due";
+  writingAttempt = null;
   studyWords = dueWords(wordsForBook(words, activeBook));
   studyIndex = 0;
   renderLibrary();
@@ -196,6 +203,7 @@ function startDueStudy() {
 function startAllDueStudy() {
   activeLesson = "全教材混合复习";
   studyMode = "all_due";
+  writingAttempt = null;
   studyWords = dueWords(words);
   studyIndex = 0;
   renderLibrary();
@@ -205,6 +213,7 @@ function startAllDueStudy() {
 function startMissedStudy() {
   activeLesson = "错词强化";
   studyMode = "missed";
+  writingAttempt = null;
   studyWords = wordsForBook(words, activeBook)
     .filter((word) => word.needsPractice)
     .sort((a, b) => (b.mistakeCount || 0) - (a.mistakeCount || 0) || (a.dueAt || 0) - (b.dueAt || 0));
@@ -213,7 +222,88 @@ function startMissedStudy() {
   renderStudy();
 }
 
+function renderWritingStudy(word) {
+  const kanaMode = trainingMode === "kanji_to_kana";
+  const question = kanaMode ? word.word : word.meaning;
+  const expected = kanaMode ? word.reading : word.word;
+  const targetName = kanaMode ? "假名读音" : "日语词条";
+  const canAnswer = Boolean(question && expected);
+  const attempt = writingAttempt?.wordId === word.id ? writingAttempt : null;
+  const source = studyMode === "all_due"
+    ? `<p class="source-label">${escapeHtml(bookName(word))} · ${escapeHtml(lessonName(word))}</p>`
+    : "";
+  elements["study-title"].textContent = activeLesson;
+  elements["study-counter"].textContent = `${studyIndex + 1} / ${studyWords.length}`;
+  const answerForm = canAnswer
+    ? `<form id="writing-answer-form" class="writing-answer-form">
+        <label>${targetName}
+          <input name="answer" type="text" lang="ja" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+        </label>
+        <button class="button button-primary" type="submit">检查答案</button>
+        <p id="writing-answer-status" class="edit-message error-text" aria-live="polite"></p>
+      </form>`
+    : `<p class="writing-feedback error-text">词条缺少${question ? targetName : (kanaMode ? "日语词条" : "中文释义")}，请先补充后再练习。</p>`;
+  const feedback = attempt
+    ? `<p class="writing-feedback ${attempt.correct ? "success-text" : "error-text"}">${attempt.correct ? "回答正确。" : `答案不正确，正确答案：${escapeHtml(expected)}`}</p>`
+    : "";
+  const ratingActions = attempt?.correct
+    ? `<button class="button button-soft" id="mark-hard" type="button">困难 · ${nextIntervalDays(word, "hard")}天</button><button class="button button-primary" id="mark-known" type="button">记得 · ${nextIntervalDays(word, "good")}天</button><button class="button button-primary" id="mark-easy" type="button">简单 · ${nextIntervalDays(word, "easy")}天</button>`
+    : attempt
+      ? `<button class="button button-quiet" id="retry-writing" type="button">重新输入</button><button class="button button-soft" id="mark-again" type="button">忘了 · 1天</button>`
+      : !canAnswer ? `<button class="button button-quiet" id="skip-writing" type="button">跳过此词</button>` : "";
+  elements["study-content"].innerHTML = `
+    <div class="flashcard writing-prompt">
+      ${source}
+      <p class="card-hint">${kanaMode ? "根据日语词条写出假名读音" : "根据中文释义写出日语词条"}</p>
+      <p class="${kanaMode ? "word" : "meaning"}">${escapeHtml(question || "未填写")}</p>
+    </div>
+    ${attempt ? feedback : answerForm}
+    <div class="card-actions">
+      ${ratingActions}
+      <button class="button button-quiet" id="edit-word" type="button">${canAnswer ? "编辑词条" : "补充词条信息"}</button>
+      <button class="button button-delete" id="delete-word" type="button">删除此词</button>
+    </div>`;
+
+  const form = document.getElementById("writing-answer-form");
+  if (form) {
+    form.querySelector('[name="answer"]').focus();
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const answer = String(new FormData(form).get("answer") || "").trim();
+      if (!answer) {
+        form.querySelector("#writing-answer-status").textContent = "请输入答案。";
+        return;
+      }
+      writingAttempt = {
+        wordId: word.id,
+        correct: matchesStudyAnswer(trainingMode, answer, expected),
+      };
+      renderStudy();
+    });
+  }
+  document.getElementById("edit-word").addEventListener("click", () => {
+    writingAttempt = null;
+    renderWordEditor(word);
+  });
+  document.getElementById("delete-word").addEventListener("click", () => deleteWord(word));
+  document.getElementById("skip-writing")?.addEventListener("click", () => {
+    writingAttempt = null;
+    studyIndex += 1;
+    renderStudy();
+  });
+  document.getElementById("retry-writing")?.addEventListener("click", () => {
+    writingAttempt = null;
+    renderStudy();
+  });
+  document.getElementById("mark-again")?.addEventListener("click", () => rateWord(word, "again"));
+  document.getElementById("mark-hard")?.addEventListener("click", () => rateWord(word, "hard"));
+  document.getElementById("mark-known")?.addEventListener("click", () => rateWord(word, "good"));
+  document.getElementById("mark-easy")?.addEventListener("click", () => rateWord(word, "easy"));
+}
+
 function renderStudy() {
+  elements["study-mode"].value = trainingMode;
+  elements["study-direction-label"].hidden = trainingMode !== "flashcard";
   if (!activeLesson || studyWords.length === 0) {
     elements["study-title"].textContent = activeLesson || "选择一课开始";
     elements["study-counter"].textContent = "";
@@ -239,6 +329,10 @@ function renderStudy() {
   }
 
   const word = studyWords[studyIndex];
+  if (trainingMode !== "flashcard") {
+    renderWritingStudy(word);
+    return;
+  }
   const revealed = Boolean(word.revealed);
   const reverse = studyDirection === "cn_to_jp";
   elements["study-title"].textContent = activeLesson;
@@ -285,18 +379,21 @@ function renderStudy() {
     document.getElementById("mark-known").addEventListener("click", () => rateWord(word, "good"));
     document.getElementById("mark-easy").addEventListener("click", () => rateWord(word, "easy"));
   }
-  document.getElementById("delete-word").addEventListener("click", async () => {
-    if (!window.confirm(`确定删除“${word.word}”？此操作无法撤销。`)) return;
-    const saved = await saveWords(words.filter((item) => item.id !== word.id));
-    if (!saved) return;
-    studyWords = studyWords.filter((item) => item.id !== word.id);
-    if (!wordsForBook(words, activeBook).length) {
-      activeLesson = "";
-      studyIndex = 0;
-      studyMode = "lesson";
-    }
-    renderStudy();
-  });
+  document.getElementById("delete-word").addEventListener("click", () => deleteWord(word));
+}
+
+async function deleteWord(word) {
+  if (!window.confirm(`确定删除“${word.word}”？此操作无法撤销。`)) return;
+  const saved = await saveWords(words.filter((item) => item.id !== word.id));
+  if (!saved) return;
+  studyWords = studyWords.filter((item) => item.id !== word.id);
+  writingAttempt = null;
+  if (!wordsForBook(words, activeBook).length) {
+    activeLesson = "";
+    studyIndex = 0;
+    studyMode = "lesson";
+  }
+  renderStudy();
 }
 
 function speakJapanese(text) {
@@ -308,7 +405,7 @@ function speakJapanese(text) {
   window.speechSynthesis.speak(utterance);
 }
 
-function renderWordEditor(word) {
+function renderWordEditor(word, isNew = false) {
   const bookOptions = [...new Set(words.map(bookName))]
     .sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }))
     .map((book) => `<option value="${escapeHtml(book)}"></option>`)
@@ -328,7 +425,7 @@ function renderWordEditor(word) {
       </div>
       <p class="edit-message error-text" aria-live="polite"></p>
       <div class="card-actions">
-        <button class="button button-primary" type="submit">保存修改</button>
+        <button class="button button-primary" type="submit">${isNew ? "添加词条" : "保存修改"}</button>
         <button class="button button-quiet" id="cancel-word-edit" type="button">取消</button>
       </div>
     </form>`;
@@ -352,14 +449,18 @@ function renderWordEditor(word) {
       return;
     }
     const categoryChanged = updated.book !== bookName(word) || updated.lesson !== lessonName(word);
-    const nextWords = words.map((item) => item.id === word.id ? { ...item, ...updated } : item);
+    const updatedEntry = { ...word, ...updated };
+    if (isNew && !Number.isFinite(updatedEntry.dueAt)) updatedEntry.dueAt = Date.now();
+    const nextWords = isNew
+      ? [...words, updatedEntry]
+      : words.map((item) => item.id === word.id ? updatedEntry : item);
     const saved = await saveWords(nextWords);
     if (!saved) {
       form.querySelector(".edit-message").textContent = "保存失败，请检查数据库连接后重试。";
       return;
     }
     const updatedWord = words.find((item) => item.id === word.id);
-    if (categoryChanged) {
+    if (isNew || categoryChanged) {
       activeBook = bookName(updatedWord);
       activeLesson = lessonName(updatedWord);
       studyMode = "lesson";
@@ -371,6 +472,21 @@ function renderWordEditor(word) {
   });
   document.getElementById("cancel-word-edit").addEventListener("click", renderStudy);
 }
+
+elements["add-word"].addEventListener("click", () => {
+  const lesson = studyMode === "lesson" && activeLesson ? activeLesson : "未分类";
+  renderWordEditor({
+    id: crypto.randomUUID(),
+    book: activeBook || "我的词库",
+    lesson,
+    word: "",
+    reading: "",
+    meaning: "",
+    partOfSpeech: "",
+    example: "",
+    mnemonic: "",
+  }, true);
+});
 
 elements["book-select"].addEventListener("change", () => {
   activeBook = elements["book-select"].value;
@@ -384,6 +500,14 @@ elements["book-select"].addEventListener("change", () => {
 
 elements["study-direction"].addEventListener("change", () => {
   studyDirection = elements["study-direction"].value;
+  const currentWord = studyWords[studyIndex];
+  if (currentWord) currentWord.revealed = false;
+  renderStudy();
+});
+
+elements["study-mode"].addEventListener("change", () => {
+  trainingMode = elements["study-mode"].value;
+  writingAttempt = null;
   const currentWord = studyWords[studyIndex];
   if (currentWord) currentWord.revealed = false;
   renderStudy();
@@ -413,10 +537,15 @@ elements["save-daily-goal"].addEventListener("click", () => {
 
 async function rateWord(word, rating) {
   const nextWords = words.map((item) => item.id === word.id
-    ? { ...item, ...scheduleReview(item, rating), lastReviewDirection: studyDirection }
+    ? {
+      ...item,
+      ...scheduleReview(item, rating),
+      lastReviewDirection: trainingMode === "flashcard" ? studyDirection : trainingMode,
+    }
     : item);
   const saved = await saveWords(nextWords);
   if (!saved) return;
+  writingAttempt = null;
   studyIndex += 1;
   renderStudy();
 }
@@ -521,10 +650,21 @@ elements["pdf-input"].addEventListener("change", async (event) => {
   const taskId = ++currentPdfTask;
   try {
     const settings = await api("/api/settings");
+    if (taskId !== currentPdfTask) return;
     if (!settings.configured) {
       elements["settings-panel"].hidden = false;
       throw new Error("请先在“AI 设置”中配置 API 地址、模型和密钥。");
     }
+    const accepted = window.confirm(
+      "PDF 识别会将所选页面的渲染图像及可提取文字发送到 AI 设置中配置的服务进行处理。若该服务位于云端，内容会离开本机。不想发送时可取消，并改用 CSV 导入或手动添加。\n\n现在继续吗？",
+    );
+    if (!accepted) {
+      setImportStatus("已取消；没有读取或发送 PDF 页面内容。可改用 CSV 导入或手动添加。");
+      elements["import-progress"].hidden = true;
+      elements["pdf-input"].value = "";
+      return;
+    }
+    if (taskId !== currentPdfTask) return;
 
     setImportStatus("正在读取 PDF…");
     const data = new Uint8Array(await file.arrayBuffer());

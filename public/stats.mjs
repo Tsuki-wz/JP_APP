@@ -11,3 +11,13 @@ export function dailyStudyStats(words, now = Date.now()) {
   }).length;
   return { reviewedToday };
 }
+
+export function vocabularyProgress(words) {
+  const reviewed = words.filter((word) => Number(word.reviewCount) > 0).length;
+  const total = words.length;
+  return {
+    total,
+    reviewed,
+    percentage: total === 0 ? 0 : Math.round((reviewed / total) * 100),
+  };
+}

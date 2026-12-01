@@ -57,7 +57,7 @@
         <div class="hero-copy">
           <p class="eyebrow">按课学习 · 间隔复习</p>
           <h2>把教材变成你的词库</h2>
-          <p class="muted">只提取明确词汇表或单词清单中的单词行；请填写词汇表所在页码，正文、对话和练习内容不会导入。</p>
+          <p class="muted">只提取明确词汇表或单词清单中的单词行。PDF 识别会将所选页面图像及可提取文字发送到你配置的 AI 服务；不想发送可改用 CSV 导入或手动添加。</p>
         </div>
         <div class="upload-controls">
           <label class="page-range-label">页码范围
@@ -99,16 +99,18 @@
             <button id="export-button" class="icon-button" type="button" aria-label="导出备份" title="导出备份">↓</button>
           </div>
           <button id="export-legacy-button" class="button button-quiet" type="button" hidden>导出旧浏览器词库</button>
+          <button id="add-word" class="button button-quiet add-word-button" type="button">＋ 手动添加词条</button>
           <label class="book-select-label" id="book-select-label" hidden>当前书籍
             <select id="book-select"></select>
           </label>
           <div class="stats-row">
             <div><strong id="total-count">0</strong><span>词汇</span></div>
+            <div><strong id="reviewed-count">0</strong><span>已复习</span></div>
             <div><strong id="due-count">0</strong><span>待复习</span></div>
           </div>
           <div class="daily-goal">
             <div class="daily-goal-heading">
-              <span>今日复习（全书）</span>
+              <span>今日复习（全部教材）</span>
               <strong id="daily-progress-label">0 / 20</strong>
             </div>
             <progress id="daily-progress" max="20" value="0"></progress>
@@ -140,7 +142,14 @@
               <h2 id="study-title">选择一课开始</h2>
             </div>
             <div class="study-tools">
-              <label class="study-direction-label">练习方向
+              <label class="study-mode-label">训练模式
+                <select id="study-mode">
+                  <option value="flashcard">闪卡回忆</option>
+                  <option value="kanji_to_kana">汉字写假名</option>
+                  <option value="meaning_to_word">释义写日语</option>
+                </select>
+              </label>
+              <label id="study-direction-label" class="study-direction-label">练习方向
                 <select id="study-direction">
                   <option value="jp_to_cn">日语 → 中文</option>
                   <option value="cn_to_jp">中文 → 日语</option>
