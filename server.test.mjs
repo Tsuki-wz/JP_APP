@@ -7,6 +7,8 @@ import { aiErrorMessage, createAppServer, DEFAULT_EXTRACTION_PROMPT, filterVocab
 import { selectedPages } from "./public/page-range.mjs";
 import { bookName, wordsForBook } from "./public/library.mjs";
 import { nextIntervalDays, scheduleReview } from "./public/review.mjs";
+import { parseCsvRows, parseVocabularyCsv } from "./public/csv.mjs";
+import { dailyStudyStats } from "./public/stats.mjs";
 
 test("normalizes OpenAI SDK base URLs with or without a v1 suffix", () => {
   assert.equal(openAIBaseUrl("https://api.example.com"), "https://api.example.com/v1");
@@ -57,22 +59,66 @@ test("keeps identically named lessons isolated by book and groups legacy entries
   assert.deepEqual(wordsForBook(words, "未分类书籍"), [words[2]]);
 });
 
+test("parses UTF-8 vocabulary CSV with quoted delimiters and optional fields", () => {
+  assert.deepEqual(parseCsvRows('word,meaning,example\r\n猫,"猫,咪","彼は""猫""が好きです。"\r\n'), [
+    ["word", "meaning", "example"],
+    ["猫", "猫,咪", '彼は"猫"が好きです。'],
+  ]);
+  assert.deepEqual(parseVocabularyCsv(
+    "\uFEFF书籍,课程,日语单词,假名,中文释义,词性,例句,个人助记\n教材A,第1课,勉強,べんきょう,学习,名词,勉強します。,联想提示",
+    "默认书籍",
+  ), [{
+    book: "教材A",
+    lesson: "第1课",
+    word: "勉強",
+    reading: "べんきょう",
+    meaning: "学习",
+    partOfSpeech: "名词",
+    example: "勉強します。",
+    mnemonic: "联想提示",
+  }]);
+  assert.equal(parseVocabularyCsv("word,meaning\n犬,狗", "默认书籍")[0].book, "默认书籍");
+  assert.throws(() => parseCsvRows('word,meaning\n猫,"未闭合'), /未闭合的引号/);
+  assert.throws(() => parseVocabularyCsv("meaning,reading\n猫,ねこ"), /需要包含/);
+});
+
+test("counts unique words reviewed today using the local calendar day", () => {
+  const now = new Date(2026, 11, 1, 17, 0).getTime();
+  const startOfDay = new Date(2026, 11, 1, 0, 0).getTime();
+  const startOfTomorrow = new Date(2026, 11, 2, 0, 0).getTime();
+  assert.deepEqual(dailyStudyStats([
+    { lastReviewedAt: now },
+    { lastReviewedAt: startOfDay },
+    { lastReviewedAt: startOfTomorrow },
+    { lastReviewedAt: null },
+    {},
+  ], now), { reviewedToday: 2 });
+});
+
 test("spaces reviews according to recall quality and increases successful intervals", () => {
   const now = 1_000;
   assert.equal(nextIntervalDays({}, "again"), 1);
   assert.equal(nextIntervalDays({}, "hard"), 2);
   assert.equal(nextIntervalDays({}, "good"), 4);
+  assert.equal(nextIntervalDays({}, "easy"), 6);
   assert.equal(nextIntervalDays({ intervalDays: 10 }, "hard"), 13);
   assert.equal(nextIntervalDays({ intervalDays: 10 }, "good"), 25);
+  assert.equal(nextIntervalDays({ intervalDays: 10 }, "easy"), 32);
   assert.equal(nextIntervalDays({ intervalDays: 300 }, "good"), 365);
   assert.deepEqual(scheduleReview({ consecutiveCorrect: 3 }, "again", now), {
     intervalDays: 1,
     dueAt: now + 24 * 60 * 60 * 1000,
     lastReviewedAt: now,
+    lastRating: "again",
+    reviewCount: 1,
+    mistakeCount: 1,
+    needsPractice: true,
     consecutiveCorrect: 0,
     revealed: false,
   });
   assert.equal(scheduleReview({ consecutiveCorrect: 2 }, "good", now).consecutiveCorrect, 3);
+  assert.equal(scheduleReview({ needsPractice: true }, "good", now).needsPractice, false);
+  assert.equal(scheduleReview({ needsPractice: true }, "hard", now).needsPractice, true);
   assert.throws(() => nextIntervalDays({}, "unknown"), /Unknown review rating/);
 });
 
@@ -135,7 +181,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   const upstreamUrl = `http://127.0.0.1:${upstream.address().port}`;
   const initialSettings = await fetch(`${appUrl}/api/settings`);
   assert.equal((await initialSettings.json()).prompt, DEFAULT_EXTRACTION_PROMPT);
-  for (const path of ["/", "/app.js", "/page-range.mjs", "/library.mjs", "/review.mjs", "/vendor/pdf.mjs", "/vendor/pdf.worker.mjs"]) {
+  for (const path of ["/", "/app.js", "/page-range.mjs", "/library.mjs", "/review.mjs", "/csv.mjs", "/stats.mjs", "/vendor/pdf.mjs", "/vendor/pdf.worker.mjs"]) {
     const response = await fetch(`${appUrl}${path}`);
     assert.equal(response.status, 200, path);
     await response.arrayBuffer();

@@ -2,18 +2,22 @@ import * as pdfjsLib from "/vendor/pdf.mjs";
 import { selectedPages } from "/page-range.mjs";
 import { bookName, wordsForBook } from "/library.mjs";
 import { nextIntervalDays, scheduleReview } from "/review.mjs";
+import { parseVocabularyCsv } from "/csv.mjs";
+import { dailyStudyStats } from "/stats.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.mjs";
 
 const STORAGE_KEY = "lesson-vocabulary-v1";
+const DAILY_GOAL_KEY = "lesson-vocabulary-daily-goal-v1";
 const elements = Object.fromEntries([
   "settings-toggle", "settings-panel", "settings-form", "settings-status",
-  "settings-message", "api-type", "api-base-url", "api-model", "api-key", "api-prompt", "pdf-input",
+  "settings-message", "api-type", "api-base-url", "api-model", "api-key", "api-prompt", "pdf-input", "csv-input",
   "page-range", "import-panel", "import-title", "import-status", "import-progress",
   "import-progress-bar", "review-area", "cancel-import", "lesson-list",
   "total-count", "due-count", "empty-library", "clear-library", "book-select-label", "book-select",
-  "study-title", "study-counter",
-  "study-content", "export-button",
+  "study-title", "study-counter", "study-direction", "review-due", "review-missed",
+  "study-content", "export-button", "daily-progress-label", "daily-progress", "daily-goal-input",
+  "save-daily-goal", "daily-goal-status",
 ].map((id) => [id, document.getElementById(id)]));
 
 const apiTypePresets = {
@@ -23,8 +27,10 @@ const apiTypePresets = {
 };
 
 let words = loadWords();
+let dailyGoal = loadDailyGoal();
 let activeBook = "";
 let activeLesson = "";
+let studyDirection = "jp_to_cn";
 let studyWords = [];
 let studyIndex = 0;
 let studyMode = "lesson";
@@ -37,6 +43,15 @@ function loadWords() {
     return Array.isArray(value) ? value : [];
   } catch {
     return [];
+  }
+}
+
+function loadDailyGoal() {
+  try {
+    const savedGoal = Number(localStorage.getItem(DAILY_GOAL_KEY));
+    return [10, 20, 30, 50, 100].includes(savedGoal) ? savedGoal : 20;
+  } catch {
+    return 20;
   }
 }
 
@@ -65,8 +80,16 @@ function renderLibrary() {
   const lessons = [...new Set(bookWords.map(lessonName))].sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));
   const now = Date.now();
   const due = bookWords.filter((word) => !word.dueAt || word.dueAt <= now).length;
+  const missed = bookWords.filter((word) => word.needsPractice).length;
+  const { reviewedToday } = dailyStudyStats(words);
   elements["total-count"].textContent = String(bookWords.length);
   elements["due-count"].textContent = String(due);
+  elements["review-missed"].textContent = `强化错词 · ${missed}`;
+  elements["review-missed"].disabled = missed === 0;
+  elements["daily-goal-input"].value = String(dailyGoal);
+  elements["daily-progress-label"].textContent = `${reviewedToday} / ${dailyGoal}`;
+  elements["daily-progress"].max = dailyGoal;
+  elements["daily-progress"].value = Math.min(reviewedToday, dailyGoal);
   elements["empty-library"].hidden = lessons.length > 0;
   elements["clear-library"].hidden = words.length === 0;
   elements["lesson-list"].innerHTML = lessons.map((lesson) => {
@@ -96,11 +119,26 @@ function startDueStudy() {
   renderStudy();
 }
 
+function startMissedStudy() {
+  activeLesson = "错词强化";
+  studyMode = "missed";
+  studyWords = wordsForBook(words, activeBook)
+    .filter((word) => word.needsPractice)
+    .sort((a, b) => (b.mistakeCount || 0) - (a.mistakeCount || 0) || (a.dueAt || 0) - (b.dueAt || 0));
+  studyIndex = 0;
+  renderLibrary();
+  renderStudy();
+}
+
 function renderStudy() {
   if (!activeLesson || studyWords.length === 0) {
     elements["study-title"].textContent = activeLesson || "选择一课开始";
     elements["study-counter"].textContent = "";
-    const emptyMessage = studyMode === "due" ? "今天没有到期词汇，继续保持。" : activeLesson ? "本课还没有词汇。" : "从左侧选择课程，或导入教材 PDF。";
+    const emptyMessage = studyMode === "due"
+      ? "今天没有到期词汇，继续保持。"
+      : studyMode === "missed"
+        ? "当前没有待强化错词。"
+        : activeLesson ? "本课还没有词汇。" : "从左侧选择课程，或导入教材 PDF。";
     elements["study-content"].innerHTML = `<div class="welcome-state"><div class="book-mark">あ</div><p>${emptyMessage}</p></div>`;
     return;
   }
@@ -117,16 +155,24 @@ function renderStudy() {
 
   const word = studyWords[studyIndex];
   const revealed = Boolean(word.revealed);
+  const reverse = studyDirection === "cn_to_jp";
   elements["study-title"].textContent = activeLesson;
   elements["study-counter"].textContent = `${studyIndex + 1} / ${studyWords.length}`;
+  elements["study-direction"].value = studyDirection;
+  const question = reverse
+    ? `<p class="meaning">${escapeHtml(word.meaning)}</p>`
+    : `<p class="word">${escapeHtml(word.word)}</p>`;
+  const answer = reverse
+    ? `<p class="word">${escapeHtml(word.word)}</p><div class="reading">${escapeHtml(word.reading)}</div>${word.partOfSpeech ? `<p class="card-hint">${escapeHtml(word.partOfSpeech)}</p>` : ""}`
+    : `<div class="reading">${escapeHtml(word.reading)}</div><p class="meaning">${escapeHtml(word.meaning)}</p>${word.partOfSpeech ? `<p class="card-hint">${escapeHtml(word.partOfSpeech)}</p>` : ""}`;
   elements["study-content"].innerHTML = `
-    <div class="flashcard" id="flashcard" role="button" tabindex="0" aria-label="点击显示释义">
-      <p class="word">${escapeHtml(word.word)}</p>
-      ${revealed ? `<div class="reading">${escapeHtml(word.reading)}</div><p class="meaning">${escapeHtml(word.meaning)}</p>${word.partOfSpeech ? `<p class="card-hint">${escapeHtml(word.partOfSpeech)}</p>` : ""}${word.example ? `<p class="example">${escapeHtml(word.example)}</p>` : ""}${word.mnemonic ? `<p class="mnemonic"><strong>个人助记</strong>${escapeHtml(word.mnemonic)}</p>` : ""}` : `<p class="card-hint">想好后点击卡片，查看读音和释义</p>`}
+    <div class="flashcard" id="flashcard" role="button" tabindex="0" aria-label="点击显示答案">
+      ${question}
+      ${revealed ? `${answer}${word.example ? `<p class="example">${escapeHtml(word.example)}</p>` : ""}${word.mnemonic ? `<p class="mnemonic"><strong>个人助记</strong>${escapeHtml(word.mnemonic)}</p>` : ""}` : `<p class="card-hint">${reverse ? "想好日语单词后点击查看" : "想好后点击卡片，查看读音和释义"}</p>`}
     </div>
     <div class="card-actions">
-      ${"speechSynthesis" in window ? `<button class="button button-quiet" id="play-word" type="button">🔊 播放读音</button>` : ""}
-      ${revealed ? `<button class="button button-soft" id="mark-again" type="button">忘了 · 1天</button><button class="button button-soft" id="mark-hard" type="button">模糊 · ${nextIntervalDays(word, "hard")}天</button><button class="button button-primary" id="mark-known" type="button">记得 · ${nextIntervalDays(word, "good")}天</button>` : ""}
+      ${"speechSynthesis" in window && (!reverse || revealed) ? `<button class="button button-quiet" id="play-word" type="button">🔊 播放读音</button>` : ""}
+      ${revealed ? `<button class="button button-soft" id="mark-again" type="button">忘了 · 1天</button><button class="button button-soft" id="mark-hard" type="button">困难 · ${nextIntervalDays(word, "hard")}天</button><button class="button button-primary" id="mark-known" type="button">记得 · ${nextIntervalDays(word, "good")}天</button><button class="button button-primary" id="mark-easy" type="button">简单 · ${nextIntervalDays(word, "easy")}天</button>` : ""}
       <button class="button button-quiet" id="edit-word" type="button">编辑词条</button>
       <button class="button button-delete" id="delete-word" type="button">删除此词</button>
     </div>`;
@@ -148,6 +194,7 @@ function renderStudy() {
     document.getElementById("mark-again").addEventListener("click", () => rateWord(word, "again"));
     document.getElementById("mark-hard").addEventListener("click", () => rateWord(word, "hard"));
     document.getElementById("mark-known").addEventListener("click", () => rateWord(word, "good"));
+    document.getElementById("mark-easy").addEventListener("click", () => rateWord(word, "easy"));
   }
   document.getElementById("delete-word").addEventListener("click", () => {
     if (!window.confirm(`确定删除“${word.word}”？此操作无法撤销。`)) return;
@@ -173,9 +220,16 @@ function speakJapanese(text) {
 }
 
 function renderWordEditor(word) {
+  const bookOptions = [...new Set(words.map(bookName))]
+    .sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }))
+    .map((book) => `<option value="${escapeHtml(book)}"></option>`)
+    .join("");
   elements["study-content"].innerHTML = `
     <form id="word-edit-form" class="word-edit-form">
       <div class="word-edit-grid">
+        <label class="wide">所属书籍<input name="book" list="word-book-options" maxlength="100" value="${escapeHtml(bookName(word))}" required></label>
+        <datalist id="word-book-options">${bookOptions}</datalist>
+        <label class="wide">课程 / 分类<input name="lesson" maxlength="40" value="${escapeHtml(lessonName(word))}" required></label>
         <label>日文<input name="word" maxlength="80" value="${escapeHtml(word.word)}" required></label>
         <label>假名读音<input name="reading" maxlength="80" value="${escapeHtml(word.reading)}"></label>
         <label>中文释义<input name="meaning" maxlength="200" value="${escapeHtml(word.meaning)}"></label>
@@ -194,17 +248,29 @@ function renderWordEditor(word) {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const formData = new FormData(form);
-    const updated = Object.fromEntries(["word", "reading", "meaning", "partOfSpeech", "example", "mnemonic"]
+    const updated = Object.fromEntries(["book", "lesson", "word", "reading", "meaning", "partOfSpeech", "example", "mnemonic"]
       .map((field) => [field, String(formData.get(field) || "").trim()]));
-    const duplicate = words.some((item) => item !== word
-      && bookName(item) === bookName(word)
-      && lessonName(item) === lessonName(word)
-      && String(item.word || "").trim().toLocaleLowerCase() === updated.word.toLocaleLowerCase());
-    if (duplicate) {
-      form.querySelector(".edit-message").textContent = "本书本课中已经有同名词条。";
+    if (!updated.book || !updated.lesson || !updated.word) {
+      form.querySelector(".edit-message").textContent = "书籍、课程分类和日文单词不能为空。";
       return;
     }
+    const duplicate = words.some((item) => item !== word
+      && bookName(item) === updated.book
+      && lessonName(item) === updated.lesson
+      && String(item.word || "").trim().toLocaleLowerCase() === updated.word.toLocaleLowerCase());
+    if (duplicate) {
+      form.querySelector(".edit-message").textContent = "目标书籍和课程中已经有同名词条。";
+      return;
+    }
+    const categoryChanged = updated.book !== bookName(word) || updated.lesson !== lessonName(word);
     Object.assign(word, updated);
+    if (categoryChanged) {
+      activeBook = bookName(word);
+      activeLesson = lessonName(word);
+      studyMode = "lesson";
+      studyWords = wordsForBook(words, activeBook).filter((item) => lessonName(item) === activeLesson);
+      studyIndex = studyWords.indexOf(word);
+    }
     saveWords();
     renderStudy();
   });
@@ -221,8 +287,37 @@ elements["book-select"].addEventListener("change", () => {
   renderStudy();
 });
 
+elements["study-direction"].addEventListener("change", () => {
+  studyDirection = elements["study-direction"].value;
+  const currentWord = studyWords[studyIndex];
+  if (currentWord) currentWord.revealed = false;
+  renderStudy();
+});
+
+elements["review-due"].addEventListener("click", startDueStudy);
+elements["review-missed"].addEventListener("click", startMissedStudy);
+elements["save-daily-goal"].addEventListener("click", () => {
+  const nextGoal = Number(elements["daily-goal-input"].value);
+  if (![10, 20, 30, 50, 100].includes(nextGoal)) {
+    elements["daily-goal-status"].textContent = "请选择列表中的目标。";
+    elements["daily-goal-status"].classList.add("error-text");
+    return;
+  }
+  try {
+    localStorage.setItem(DAILY_GOAL_KEY, String(nextGoal));
+    dailyGoal = nextGoal;
+    elements["daily-goal-status"].textContent = "目标已保存在此浏览器。";
+    elements["daily-goal-status"].classList.remove("error-text");
+    renderLibrary();
+  } catch (error) {
+    elements["daily-goal-status"].textContent = `保存失败：${error.message}`;
+    elements["daily-goal-status"].classList.add("error-text");
+  }
+});
+
 function rateWord(word, rating) {
   Object.assign(word, scheduleReview(word, rating));
+  word.lastReviewDirection = studyDirection;
   saveWords();
   studyIndex += 1;
   renderStudy();
@@ -310,6 +405,7 @@ function cancelImport() {
   elements["import-panel"].hidden = true;
   elements["review-area"].replaceChildren();
   elements["pdf-input"].value = "";
+  elements["csv-input"].value = "";
 }
 
 elements["cancel-import"].addEventListener("click", cancelImport);
@@ -390,11 +486,34 @@ elements["pdf-input"].addEventListener("change", async (event) => {
     }
     if (taskId !== currentPdfTask) return;
     elements["import-progress-bar"].style.width = "100%";
-    renderReview(extracted);
+    renderReview(extracted.map((item) => ({ ...item, book: importingBook })));
     setImportStatus(`提取完成，共 ${extracted.length} 个候选词条。请核对后勾选导入。`);
   } catch (error) {
     setImportStatus(error.message, true);
     elements["import-progress"].hidden = true;
+  }
+});
+
+elements["csv-input"].addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  elements["csv-input"].value = "";
+  const taskId = ++currentPdfTask;
+  const fileBook = file.name.replace(/\.csv$/i, "").trim() || "未命名书籍";
+  const defaultBook = activeBook || fileBook;
+  elements["import-panel"].hidden = false;
+  elements["import-title"].textContent = file.name;
+  elements["review-area"].replaceChildren();
+  elements["import-progress"].hidden = true;
+  try {
+    const items = parseVocabularyCsv(await file.text(), defaultBook);
+    if (taskId !== currentPdfTask) return;
+    if (items.length === 0) throw new Error("CSV 中没有包含单词的有效数据行。");
+    importingBook = defaultBook;
+    renderReview(items);
+    setImportStatus(`读取完成，共 ${items.length} 个词条候选。检查书籍、课程和词条后再导入。`);
+  } catch (error) {
+    setImportStatus(error.message, true);
   }
 });
 
@@ -406,15 +525,18 @@ function renderReview(items) {
   const rows = items.map((item, index) => `
     <tr data-row="${index}">
       <td><input type="checkbox" data-field="selected" checked aria-label="选择导入"></td>
+      <td><input data-field="book" value="${escapeHtml(item.book || importingBook)}"></td>
       <td><input data-field="lesson" value="${escapeHtml(item.lesson || "未分类")}"></td>
       <td><input data-field="word" value="${escapeHtml(item.word)}"></td>
       <td><input data-field="reading" value="${escapeHtml(item.reading)}"></td>
       <td><input data-field="meaning" value="${escapeHtml(item.meaning)}"></td>
       <td><input data-field="partOfSpeech" value="${escapeHtml(item.partOfSpeech)}"></td>
+      <td><input data-field="example" value="${escapeHtml(item.example)}"></td>
+      <td><input data-field="mnemonic" value="${escapeHtml(item.mnemonic)}"></td>
     </tr>`).join("");
   elements["review-area"].innerHTML = `
     <div class="word-table-wrap"><table class="word-table">
-      <thead><tr><th>导入</th><th>课次</th><th>日语单词</th><th>假名</th><th>中文释义</th><th>词性</th></tr></thead>
+      <thead><tr><th>导入</th><th>书籍</th><th>课程</th><th>日语单词</th><th>假名</th><th>中文释义</th><th>词性</th><th>例句</th><th>个人助记</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>
     <div class="review-actions"><button class="button button-primary" id="save-import" type="button">加入词库</button></div>`;
@@ -424,16 +546,20 @@ function renderReview(items) {
       const get = (field) => row.querySelector(`[data-field="${field}"]`);
       if (!get("selected").checked) return;
       const item = {
-        book: importingBook,
+        book: get("book").value.trim() || importingBook || "未分类书籍",
         lesson: get("lesson").value.trim() || "未分类",
         word: get("word").value.trim(),
         reading: get("reading").value.trim(),
         meaning: get("meaning").value.trim(),
         partOfSpeech: get("partOfSpeech").value.trim(),
-        example: "",
+        example: get("example").value.trim(),
+        mnemonic: get("mnemonic").value.trim(),
       };
       if (!item.word) return;
-      const duplicate = words.some((word) => bookName(word) === item.book && lessonName(word) === item.lesson && word.word === item.word && word.reading === item.reading);
+      const duplicate = words.some((word) => bookName(word) === item.book
+        && lessonName(word) === item.lesson
+        && String(word.word || "").trim().toLocaleLowerCase() === item.word.toLocaleLowerCase()
+        && String(word.reading || "").trim() === item.reading);
       if (!duplicate) imported.push({ ...item, id: crypto.randomUUID(), dueAt: Date.now() });
     });
     words = words.concat(imported);

@@ -66,13 +66,16 @@
           <label class="button button-primary upload-button" for="pdf-input">选择 PDF
             <input id="pdf-input" type="file" accept="application/pdf,.pdf" hidden>
           </label>
+          <label class="button button-quiet upload-button" for="csv-input">导入 CSV
+            <input id="csv-input" type="file" accept=".csv,text/csv" hidden>
+          </label>
         </div>
       </section>
 
       <section id="import-panel" class="panel import-panel" hidden>
         <div class="section-heading">
           <div>
-            <p class="eyebrow">PDF IMPORT</p>
+            <p class="eyebrow">VOCABULARY IMPORT</p>
             <h2 id="import-title">导入词汇</h2>
           </div>
           <button id="cancel-import" class="button button-quiet" type="button">取消</button>
@@ -98,7 +101,27 @@
             <div><strong id="total-count">0</strong><span>词汇</span></div>
             <div><strong id="due-count">0</strong><span>待复习</span></div>
           </div>
+          <div class="daily-goal">
+            <div class="daily-goal-heading">
+              <span>今日复习（全书）</span>
+              <strong id="daily-progress-label">0 / 20</strong>
+            </div>
+            <progress id="daily-progress" max="20" value="0"></progress>
+            <div class="daily-goal-controls">
+              <label for="daily-goal-input">每日目标</label>
+              <select id="daily-goal-input">
+                <option value="10">10 词</option>
+                <option value="20" selected>20 词</option>
+                <option value="30">30 词</option>
+                <option value="50">50 词</option>
+                <option value="100">100 词</option>
+              </select>
+              <button id="save-daily-goal" class="button button-quiet" type="button">保存</button>
+            </div>
+            <p id="daily-goal-status" class="daily-goal-status" aria-live="polite"></p>
+          </div>
           <button id="review-due" class="button button-review" type="button">开始今日复习</button>
+          <button id="review-missed" class="button button-review button-review-missed" type="button" disabled>强化错词 · 0</button>
           <button id="clear-library" class="button button-delete-all" type="button" hidden>清空所有书籍</button>
           <nav id="lesson-list" class="lesson-list" aria-label="课程列表"></nav>
           <p id="empty-library" class="empty-note">导入 PDF 后，课程会显示在这里。</p>
@@ -110,7 +133,15 @@
               <p class="eyebrow">STUDY SESSION</p>
               <h2 id="study-title">选择一课开始</h2>
             </div>
-            <span id="study-counter" class="counter"></span>
+            <div class="study-tools">
+              <label class="study-direction-label">练习方向
+                <select id="study-direction">
+                  <option value="jp_to_cn">日语 → 中文</option>
+                  <option value="cn_to_jp">中文 → 日语</option>
+                </select>
+              </label>
+              <span id="study-counter" class="counter"></span>
+            </div>
           </div>
           <div id="study-content" class="study-content">
             <div class="welcome-state">
