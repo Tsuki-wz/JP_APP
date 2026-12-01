@@ -63,7 +63,8 @@ h2 { margin: 0; font-size: 19px; letter-spacing: -.025em; }
 .settings-grid label { display: grid; gap: 7px; color: var(--ink); font-size: 12px; font-weight: 600; }
 .settings-grid .wide { grid-column: 1 / -1; }
 .settings-grid input, .settings-grid select { width: 100%; height: 40px; padding: 0 11px; border: 1px solid var(--line); border-radius: 9px; background: white; color: var(--ink); outline: none; }
-.settings-grid input:focus, .settings-grid select:focus { border-color: var(--green); }
+.settings-grid textarea { width: 100%; min-height: 180px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 9px; background: white; color: var(--ink); font: inherit; line-height: 1.55; outline: none; resize: vertical; }
+.settings-grid input:focus, .settings-grid select:focus, .settings-grid textarea:focus { border-color: var(--green); }
 .form-actions { justify-content: flex-start; gap: 12px; }
 .status-dot { color: var(--muted); font-size: 12px; }
 .status-dot.ready { color: var(--green); }
@@ -97,9 +98,20 @@ h2 { margin: 0; font-size: 19px; letter-spacing: -.025em; }
 .flashcard .reading { color: var(--green); font-size: 18px; }
 .flashcard .meaning { margin: 13px 0 0; font-size: 21px; font-weight: 600; }
 .flashcard .example { max-width: 500px; margin: 11px 0 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.flashcard .mnemonic { max-width: 500px; margin: 12px 0 0; padding: 9px 12px; border-radius: 9px; background: var(--soft-green); color: var(--green-dark); font-size: 12px; line-height: 1.6; }
+.flashcard .mnemonic strong { display: block; margin-bottom: 3px; font-size: 10px; }
 .card-hint { margin: 13px 0 0; color: var(--muted); font-size: 11px; }
 .card-actions { justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 .card-actions .button { min-width: 112px; }
+.word-edit-form { display: grid; gap: 12px; }
+.word-edit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.word-edit-grid .wide { grid-column: 1 / -1; }
+.word-edit-grid label { display: grid; gap: 6px; color: var(--muted); font-size: 11px; }
+.word-edit-grid input, .word-edit-grid textarea { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: white; color: var(--ink); font: inherit; outline: none; }
+.word-edit-grid input { height: 38px; }
+.word-edit-grid textarea { line-height: 1.55; resize: vertical; }
+.word-edit-grid input:focus, .word-edit-grid textarea:focus { border-color: var(--green); }
+.edit-message { min-height: 18px; margin: 0; font-size: 12px; }
 .button-soft { background: #f7e9dc; color: #9c572c; }
 .button-soft:hover { background: #f1dac7; }
 .button-delete { background: #f7e9e9; color: #a64c38; }
@@ -127,4 +139,6 @@ footer { padding: 20px 4px 0; text-align: center; font-size: 11px; }
   .lesson-list { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
   .settings-grid { grid-template-columns: 1fr; }
   .settings-grid .wide { grid-column: auto; }
+  .word-edit-grid { grid-template-columns: 1fr; }
+  .word-edit-grid .wide { grid-column: auto; }
 }

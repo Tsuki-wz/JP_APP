@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { aiErrorMessage, createAppServer, filterVocabularyItems, openAIBaseUrl, parseJsonContent } from "./server.mjs";
+import { aiErrorMessage, createAppServer, DEFAULT_EXTRACTION_PROMPT, filterVocabularyItems, openAIBaseUrl, parseJsonContent } from "./server.mjs";
 import { selectedPages } from "./public/page-range.mjs";
 import { bookName, wordsForBook } from "./public/library.mjs";
+import { nextIntervalDays, scheduleReview } from "./public/review.mjs";
 
 test("normalizes OpenAI SDK base URLs with or without a v1 suffix", () => {
   assert.equal(openAIBaseUrl("https://api.example.com"), "https://api.example.com/v1");
@@ -54,6 +55,25 @@ test("keeps identically named lessons isolated by book and groups legacy entries
   assert.equal(bookName(words[2]), "未分类书籍");
   assert.deepEqual(wordsForBook(words, "Book A"), [words[0]]);
   assert.deepEqual(wordsForBook(words, "未分类书籍"), [words[2]]);
+});
+
+test("spaces reviews according to recall quality and increases successful intervals", () => {
+  const now = 1_000;
+  assert.equal(nextIntervalDays({}, "again"), 1);
+  assert.equal(nextIntervalDays({}, "hard"), 2);
+  assert.equal(nextIntervalDays({}, "good"), 4);
+  assert.equal(nextIntervalDays({ intervalDays: 10 }, "hard"), 13);
+  assert.equal(nextIntervalDays({ intervalDays: 10 }, "good"), 25);
+  assert.equal(nextIntervalDays({ intervalDays: 300 }, "good"), 365);
+  assert.deepEqual(scheduleReview({ consecutiveCorrect: 3 }, "again", now), {
+    intervalDays: 1,
+    dueAt: now + 24 * 60 * 60 * 1000,
+    lastReviewedAt: now,
+    consecutiveCorrect: 0,
+    revealed: false,
+  });
+  assert.equal(scheduleReview({ consecutiveCorrect: 2 }, "good", now).consecutiveCorrect, 3);
+  assert.throws(() => nextIntervalDays({}, "unknown"), /Unknown review rating/);
 });
 
 test("serves the app and supports Chat Completions, Responses, and Anthropic Messages SDKs", async (t) => {
@@ -113,7 +133,9 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   });
   const appUrl = `http://127.0.0.1:${app.address().port}`;
   const upstreamUrl = `http://127.0.0.1:${upstream.address().port}`;
-  for (const path of ["/", "/app.js", "/page-range.mjs", "/library.mjs", "/vendor/pdf.mjs", "/vendor/pdf.worker.mjs"]) {
+  const initialSettings = await fetch(`${appUrl}/api/settings`);
+  assert.equal((await initialSettings.json()).prompt, DEFAULT_EXTRACTION_PROMPT);
+  for (const path of ["/", "/app.js", "/page-range.mjs", "/library.mjs", "/review.mjs", "/vendor/pdf.mjs", "/vendor/pdf.worker.mjs"]) {
     const response = await fetch(`${appUrl}${path}`);
     assert.equal(response.status, 200, path);
     await response.arrayBuffer();
@@ -130,7 +152,9 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
       body: JSON.stringify({ apiType: type, baseUrl: upstreamUrl, model: "test-model", apiKey: "test-key" }),
     });
     assert.equal(settings.status, 200);
-    assert.equal((await settings.json()).apiType, type);
+    const savedSettings = await settings.json();
+    assert.equal(savedSettings.apiType, type);
+    assert.equal(savedSettings.prompt, DEFAULT_EXTRACTION_PROMPT);
     const parsed = await fetch(`${appUrl}/api/parse`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -163,10 +187,24 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   const updatedSettings = await fetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ apiType: "messages", baseUrl: upstreamUrl, model: "test-model", apiKey: "" }),
+    body: JSON.stringify({
+      apiType: "messages", baseUrl: upstreamUrl, model: "test-model", apiKey: "",
+      prompt: "自定义提示词：只识别清单中的单词。",
+    }),
   });
   assert.equal(updatedSettings.status, 200);
+  assert.equal((await updatedSettings.json()).prompt, "自定义提示词：只识别清单中的单词。");
   assert.match(await readFile(settingsPath, "utf8"), /test-key/);
+  assert.match(await readFile(settingsPath, "utf8"), /自定义提示词：只识别清单中的单词。/);
+  const rejectedPrompt = await fetch(`${appUrl}/api/settings`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      apiType: "messages", baseUrl: upstreamUrl, model: "test-model", apiKey: "",
+      prompt: "x".repeat(20_001),
+    }),
+  });
+  assert.equal(rejectedPrompt.status, 400);
   restartedApp = createAppServer({ settingsPath });
   await new Promise((resolve) => restartedApp.listen(0, "127.0.0.1", resolve));
   const restartedUrl = `http://127.0.0.1:${restartedApp.address().port}`;
@@ -175,6 +213,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   assert.equal(persisted.configured, true);
   assert.equal(persisted.apiType, "messages");
   assert.equal(persisted.model, "test-model");
+  assert.equal(persisted.prompt, "自定义提示词：只识别清单中的单词。");
   assert.equal("apiKey" in persisted, false);
   const persistedParse = await fetch(`${restartedUrl}/api/parse`, {
     method: "POST",
@@ -183,4 +222,26 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   });
   assert.equal(persistedParse.status, 200);
   assert.equal(received.at(-1).headers.authorization, "Bearer test-key");
+  assert.equal(received.at(-1).body.messages[0].content[0].text, "自定义提示词：只识别清单中的单词。");
+});
+
+test("uses the default prompt for existing settings files without one", async (t) => {
+  const settingsDir = await mkdtemp(join(tmpdir(), "japanese-vocabulary-legacy-"));
+  const settingsPath = join(settingsDir, "ai-settings.json");
+  await writeFile(settingsPath, JSON.stringify({
+    apiType: "chat_completions",
+    baseUrl: "https://api.example.com",
+    model: "test-model",
+    apiKey: "test-key",
+  }));
+  const app = createAppServer({ settingsPath });
+  await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await Promise.all([
+      new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve())),
+      rm(settingsDir, { recursive: true, force: true }),
+    ]);
+  });
+  const response = await fetch(`http://127.0.0.1:${app.address().port}/api/settings`);
+  assert.equal((await response.json()).prompt, DEFAULT_EXTRACTION_PROMPT);
 });

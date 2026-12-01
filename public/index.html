@@ -25,7 +25,7 @@
           </div>
           <span id="settings-status" class="status-dot">未配置</span>
         </div>
-        <p class="muted">支持 OpenAI 兼容 Chat Completions、OpenAI Responses 和 Anthropic Messages。密钥持久保存在本机用户配置目录，不会通过设置接口返回；留空可沿用已保存的密钥。</p>
+        <p class="muted">支持 OpenAI 兼容 Chat Completions、OpenAI Responses 和 Anthropic Messages。密钥和提示词保存在本机用户配置目录；密钥不会通过设置接口返回，留空可沿用已保存的密钥。</p>
         <form id="settings-form" class="settings-grid">
           <label>API 类型
             <select id="api-type">
@@ -42,6 +42,9 @@
           </label>
           <label class="wide">API 密钥
             <input id="api-key" type="password" autocomplete="off" placeholder="粘贴 API 密钥；留空沿用已保存密钥">
+          </label>
+          <label class="wide">词汇提取提示词
+            <textarea id="api-prompt" rows="9" maxlength="20000" required></textarea>
           </label>
           <div class="wide form-actions">
             <button class="button button-primary" type="submit">保存到本机</button>

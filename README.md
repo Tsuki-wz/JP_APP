@@ -7,7 +7,7 @@
 1. 安装 Node.js 20.16 或更高版本。
 2. 在此文件夹运行 `npm install`。
 3. 运行 `npm start`，然后打开 `http://127.0.0.1:4173`。
-4. 点“AI 设置”，选择 Chat Completions、OpenAI Responses 或 Anthropic Messages API，再填写 API 地址、模型名称和 API 密钥。调用使用 OpenAI 与 Anthropic 官方 JavaScript SDK；密钥保存在 `%LOCALAPPDATA%\JapaneseVocabularyApp\ai-settings.json` 中，不会写入项目或返回给浏览器。留空密钥可沿用已保存值。
+4. 点“AI 设置”，选择 Chat Completions、OpenAI Responses 或 Anthropic Messages API，再填写 API 地址、模型名称和 API 密钥。调用使用 OpenAI 与 Anthropic 官方 JavaScript SDK；密钥和可编辑的词汇提取提示词保存在 `%LOCALAPPDATA%\JapaneseVocabularyApp\ai-settings.json` 中，不会写入项目；密钥不会返回给浏览器。留空密钥可沿用已保存值。
 5. 选择 PDF。所选页面图片及可能存在的文字层会发送给你配置的 AI 服务；确认和校对词条后再加入词库。
 
 ## 当前版本说明
@@ -19,7 +19,10 @@
 - 每个 PDF 按文件名作为一本书单独管理；书籍切换后只显示该书的课程、词汇数量和待复习内容。旧词条归入“未分类书籍”。
 - 词库、课程和学习进度保存在当前浏览器的本地存储，可导出 JSON 备份。
 - 学习卡片中可删除单个词条；确认后会同步更新词库和课程数量。
+- 学习卡片支持编辑词条、添加个人助记；浏览器支持语音合成时可播放日语读音。
+- 复习时可按“忘了、模糊、记得”反馈；成功回忆会逐步延长间隔，最长 365 天。
 - 可在课程侧栏清空所有书籍的词汇；清空前会要求确认。
 - API 密钥以本机配置文件持久化；该文件不加密，请保护好当前 Windows 用户账户。
+- 词汇提取提示词可在“AI 设置”中编辑并持久化；旧配置文件会自动采用内置默认提示词。
 - Chat Completions 与 Responses 由 OpenAI SDK 调用，Messages 由 Anthropic SDK 调用；兼容服务需支持对应协议和图像输入。
 - PDF 按页分批处理，AI 结果需校对。

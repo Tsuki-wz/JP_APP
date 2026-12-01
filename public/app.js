@@ -1,13 +1,14 @@
 import * as pdfjsLib from "/vendor/pdf.mjs";
 import { selectedPages } from "/page-range.mjs";
 import { bookName, wordsForBook } from "/library.mjs";
+import { nextIntervalDays, scheduleReview } from "/review.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.mjs";
 
 const STORAGE_KEY = "lesson-vocabulary-v1";
 const elements = Object.fromEntries([
   "settings-toggle", "settings-panel", "settings-form", "settings-status",
-  "settings-message", "api-type", "api-base-url", "api-model", "api-key", "pdf-input",
+  "settings-message", "api-type", "api-base-url", "api-model", "api-key", "api-prompt", "pdf-input",
   "page-range", "import-panel", "import-title", "import-status", "import-progress",
   "import-progress-bar", "review-area", "cancel-import", "lesson-list",
   "total-count", "due-count", "empty-library", "clear-library", "book-select-label", "book-select",
@@ -121,10 +122,12 @@ function renderStudy() {
   elements["study-content"].innerHTML = `
     <div class="flashcard" id="flashcard" role="button" tabindex="0" aria-label="点击显示释义">
       <p class="word">${escapeHtml(word.word)}</p>
-      ${revealed ? `<div class="reading">${escapeHtml(word.reading)}</div><p class="meaning">${escapeHtml(word.meaning)}</p>${word.partOfSpeech ? `<p class="card-hint">${escapeHtml(word.partOfSpeech)}</p>` : ""}${word.example ? `<p class="example">${escapeHtml(word.example)}</p>` : ""}` : `<p class="card-hint">想好后点击卡片，查看读音和释义</p>`}
+      ${revealed ? `<div class="reading">${escapeHtml(word.reading)}</div><p class="meaning">${escapeHtml(word.meaning)}</p>${word.partOfSpeech ? `<p class="card-hint">${escapeHtml(word.partOfSpeech)}</p>` : ""}${word.example ? `<p class="example">${escapeHtml(word.example)}</p>` : ""}${word.mnemonic ? `<p class="mnemonic"><strong>个人助记</strong>${escapeHtml(word.mnemonic)}</p>` : ""}` : `<p class="card-hint">想好后点击卡片，查看读音和释义</p>`}
     </div>
     <div class="card-actions">
-      ${revealed ? `<button class="button button-soft" id="mark-again" type="button">没记住，明天复习</button><button class="button button-primary" id="mark-known" type="button">记得，继续</button>` : ""}
+      ${"speechSynthesis" in window ? `<button class="button button-quiet" id="play-word" type="button">🔊 播放读音</button>` : ""}
+      ${revealed ? `<button class="button button-soft" id="mark-again" type="button">忘了 · 1天</button><button class="button button-soft" id="mark-hard" type="button">模糊 · ${nextIntervalDays(word, "hard")}天</button><button class="button button-primary" id="mark-known" type="button">记得 · ${nextIntervalDays(word, "good")}天</button>` : ""}
+      <button class="button button-quiet" id="edit-word" type="button">编辑词条</button>
       <button class="button button-delete" id="delete-word" type="button">删除此词</button>
     </div>`;
   const flashcard = document.getElementById("flashcard");
@@ -139,9 +142,12 @@ function renderStudy() {
       reveal();
     }
   });
+  document.getElementById("play-word")?.addEventListener("click", () => speakJapanese(word.reading || word.word));
+  document.getElementById("edit-word").addEventListener("click", () => renderWordEditor(word));
   if (revealed) {
-    document.getElementById("mark-again").addEventListener("click", () => rateWord(word, false));
-    document.getElementById("mark-known").addEventListener("click", () => rateWord(word, true));
+    document.getElementById("mark-again").addEventListener("click", () => rateWord(word, "again"));
+    document.getElementById("mark-hard").addEventListener("click", () => rateWord(word, "hard"));
+    document.getElementById("mark-known").addEventListener("click", () => rateWord(word, "good"));
   }
   document.getElementById("delete-word").addEventListener("click", () => {
     if (!window.confirm(`确定删除“${word.word}”？此操作无法撤销。`)) return;
@@ -157,6 +163,54 @@ function renderStudy() {
   });
 }
 
+function speakJapanese(text) {
+  if (!("speechSynthesis" in window) || !window.SpeechSynthesisUtterance) return;
+  window.speechSynthesis.cancel();
+  const utterance = new window.SpeechSynthesisUtterance(text);
+  utterance.lang = "ja-JP";
+  utterance.voice = window.speechSynthesis.getVoices().find((voice) => voice.lang.toLowerCase().startsWith("ja")) || null;
+  window.speechSynthesis.speak(utterance);
+}
+
+function renderWordEditor(word) {
+  elements["study-content"].innerHTML = `
+    <form id="word-edit-form" class="word-edit-form">
+      <div class="word-edit-grid">
+        <label>日文<input name="word" maxlength="80" value="${escapeHtml(word.word)}" required></label>
+        <label>假名读音<input name="reading" maxlength="80" value="${escapeHtml(word.reading)}"></label>
+        <label>中文释义<input name="meaning" maxlength="200" value="${escapeHtml(word.meaning)}"></label>
+        <label>词性<input name="partOfSpeech" maxlength="40" value="${escapeHtml(word.partOfSpeech)}"></label>
+        <label class="wide">例句<textarea name="example" maxlength="500" rows="2">${escapeHtml(word.example)}</textarea></label>
+        <label class="wide">个人助记<textarea name="mnemonic" maxlength="1000" rows="3" placeholder="写下联想、拆字或记忆线索">${escapeHtml(word.mnemonic)}</textarea></label>
+      </div>
+      <p class="edit-message error-text" aria-live="polite"></p>
+      <div class="card-actions">
+        <button class="button button-primary" type="submit">保存修改</button>
+        <button class="button button-quiet" id="cancel-word-edit" type="button">取消</button>
+      </div>
+    </form>`;
+  const form = document.getElementById("word-edit-form");
+  form.querySelector('[name="word"]').focus();
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const formData = new FormData(form);
+    const updated = Object.fromEntries(["word", "reading", "meaning", "partOfSpeech", "example", "mnemonic"]
+      .map((field) => [field, String(formData.get(field) || "").trim()]));
+    const duplicate = words.some((item) => item !== word
+      && bookName(item) === bookName(word)
+      && lessonName(item) === lessonName(word)
+      && String(item.word || "").trim().toLocaleLowerCase() === updated.word.toLocaleLowerCase());
+    if (duplicate) {
+      form.querySelector(".edit-message").textContent = "本书本课中已经有同名词条。";
+      return;
+    }
+    Object.assign(word, updated);
+    saveWords();
+    renderStudy();
+  });
+  document.getElementById("cancel-word-edit").addEventListener("click", renderStudy);
+}
+
 elements["book-select"].addEventListener("change", () => {
   activeBook = elements["book-select"].value;
   activeLesson = "";
@@ -167,10 +221,8 @@ elements["book-select"].addEventListener("change", () => {
   renderStudy();
 });
 
-function rateWord(word, known) {
-  word.revealed = false;
-  word.lastReviewedAt = Date.now();
-  word.dueAt = Date.now() + (known ? 3 : 1) * 24 * 60 * 60 * 1000;
+function rateWord(word, rating) {
+  Object.assign(word, scheduleReview(word, rating));
   saveWords();
   studyIndex += 1;
   renderStudy();
@@ -207,6 +259,7 @@ async function loadSettings() {
     elements["api-type"].value = apiType;
     elements["api-base-url"].value = settings.baseUrl;
     elements["api-model"].value = settings.model;
+    elements["api-prompt"].value = settings.prompt || "";
     elements["settings-status"].textContent = settings.configured ? `已配置 · ${apiTypePresets[apiType].label} · ${settings.model}` : "未配置";
     elements["settings-status"].classList.toggle("ready", settings.configured);
   } catch {
@@ -234,9 +287,10 @@ elements["settings-form"].addEventListener("submit", async (event) => {
       baseUrl: elements["api-base-url"].value,
       model: elements["api-model"].value,
       apiKey: elements["api-key"].value,
+      prompt: elements["api-prompt"].value,
     });
     elements["api-key"].value = "";
-    elements["settings-message"].textContent = "已安全保存在本机服务内存中。";
+    elements["settings-message"].textContent = "已安全保存到本机配置文件。";
     elements["settings-message"].classList.remove("error-text");
     elements["settings-status"].textContent = `已配置 · ${apiTypePresets[settings.apiType].label} · ${settings.model}`;
     elements["settings-status"].classList.add("ready");
