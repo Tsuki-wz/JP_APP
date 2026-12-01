@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { aiErrorMessage, createAppServer, DEFAULT_EXTRACTION_PROMPT, filterVocabularyItems, openAIBaseUrl, parseJsonContent } from "./server.mjs";
 import { selectedPages } from "./public/page-range.mjs";
 import { bookName, wordsForBook } from "./public/library.mjs";
-import { nextIntervalDays, scheduleReview } from "./public/review.mjs";
+import { dueWords, nextIntervalDays, scheduleReview } from "./public/review.mjs";
 import { parseCsvRows, parseVocabularyCsv } from "./public/csv.mjs";
 import { dailyStudyStats } from "./public/stats.mjs";
+import { mergeVocabulary } from "./public/backup.mjs";
 
 test("normalizes OpenAI SDK base URLs with or without a v1 suffix", () => {
   assert.equal(openAIBaseUrl("https://api.example.com"), "https://api.example.com/v1");
@@ -82,6 +83,26 @@ test("parses UTF-8 vocabulary CSV with quoted delimiters and optional fields", (
   assert.throws(() => parseVocabularyCsv("meaning,reading\n猫,ねこ"), /需要包含/);
 });
 
+test("merges JSON backups without replacing existing entries or duplicating words", () => {
+  const current = [{ id: "shared-id", book: "教材", lesson: "第1课", word: "勉強", reading: "べんきょう" }];
+  const ids = ["reassigned-id", "generated-id"];
+  const result = mergeVocabulary(current, [
+    { ...current[0] },
+    { id: "shared-id", book: "教材", lesson: "第1课", word: "先生", reading: "せんせい" },
+    { book: "教材", lesson: "第2课", word: "学校", reading: "がっこう" },
+    { id: "duplicate-id", book: "教材", lesson: "第2课", word: "学校", reading: "がっこう" },
+  ], () => ids.shift());
+
+  assert.equal(result.added, 2);
+  assert.equal(result.skipped, 2);
+  assert.deepEqual(result.words.map(({ id, word }) => [id, word]), [
+    ["shared-id", "勉強"],
+    ["reassigned-id", "先生"],
+    ["generated-id", "学校"],
+  ]);
+  assert.throws(() => mergeVocabulary(current, [{ meaning: "缺少日语单词" }]), /无效词条/);
+});
+
 test("counts unique words reviewed today using the local calendar day", () => {
   const now = new Date(2026, 11, 1, 17, 0).getTime();
   const startOfDay = new Date(2026, 11, 1, 0, 0).getTime();
@@ -120,6 +141,17 @@ test("spaces reviews according to recall quality and increases successful interv
   assert.equal(scheduleReview({ needsPractice: true }, "good", now).needsPractice, false);
   assert.equal(scheduleReview({ needsPractice: true }, "hard", now).needsPractice, true);
   assert.throws(() => nextIntervalDays({}, "unknown"), /Unknown review rating/);
+});
+
+test("builds a due review queue across all books and sorts by due time", () => {
+  const words = [
+    { id: "future", dueAt: 200, book: "B" },
+    { id: "overdue", dueAt: 50, book: "A" },
+    { id: "new", book: "B" },
+    { id: "due-now", dueAt: 100, book: "C" },
+  ];
+  assert.deepEqual(dueWords(words, 100).map((word) => word.id), ["new", "overdue", "due-now"]);
+  assert.deepEqual(words.map((word) => word.id), ["future", "overdue", "new", "due-now"]);
 });
 
 test("serves the app and supports Chat Completions, Responses, and Anthropic Messages SDKs", async (t) => {
@@ -182,7 +214,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   const upstreamUrl = `http://127.0.0.1:${upstream.address().port}`;
   const initialSettings = await fetch(`${appUrl}/api/settings`);
   assert.equal((await initialSettings.json()).prompt, DEFAULT_EXTRACTION_PROMPT);
-  for (const path of ["/", "/app.js", "/page-range.mjs", "/library.mjs", "/review.mjs", "/csv.mjs", "/stats.mjs", "/vendor/pdf.mjs", "/vendor/pdf.worker.mjs"]) {
+  for (const path of ["/", "/app.js", "/page-range.mjs", "/library.mjs", "/review.mjs", "/csv.mjs", "/stats.mjs", "/backup.mjs", "/vendor/pdf.mjs", "/vendor/pdf.worker.mjs"]) {
     const response = await fetch(`${appUrl}${path}`);
     assert.equal(response.status, 200, path);
     await response.arrayBuffer();

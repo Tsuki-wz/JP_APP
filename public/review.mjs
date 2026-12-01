@@ -1,5 +1,11 @@
 const dayMilliseconds = 24 * 60 * 60 * 1000;
 
+export function dueWords(words, now = Date.now()) {
+  return words
+    .filter((word) => !word.dueAt || word.dueAt <= now)
+    .sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
+}
+
 export function nextIntervalDays(word, rating) {
   const previous = Number.isFinite(word.intervalDays) ? Math.max(0, word.intervalDays) : 0;
   if (rating === "again") return 1;

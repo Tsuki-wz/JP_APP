@@ -69,6 +69,9 @@
           <label class="button button-quiet upload-button" for="csv-input">导入 CSV
             <input id="csv-input" type="file" accept=".csv,text/csv" hidden>
           </label>
+          <label class="button button-quiet upload-button" for="backup-input">导入备份
+            <input id="backup-input" type="file" accept=".json,application/json" hidden>
+          </label>
         </div>
       </section>
 
@@ -123,6 +126,7 @@
             <p id="daily-goal-status" class="daily-goal-status" aria-live="polite"></p>
           </div>
           <button id="review-due" class="button button-review" type="button">开始今日复习</button>
+          <button id="review-all-due" class="button button-review" type="button" disabled>全教材混合复习 · 0</button>
           <button id="review-missed" class="button button-review button-review-missed" type="button" disabled>强化错词 · 0</button>
           <button id="clear-library" class="button button-delete-all" type="button" hidden>清空所有书籍</button>
           <nav id="lesson-list" class="lesson-list" aria-label="课程列表"></nav>

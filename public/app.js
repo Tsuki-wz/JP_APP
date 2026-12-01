@@ -1,9 +1,10 @@
 import * as pdfjsLib from "/vendor/pdf.mjs";
 import { selectedPages } from "/page-range.mjs";
 import { bookName, wordsForBook } from "/library.mjs";
-import { nextIntervalDays, scheduleReview } from "/review.mjs";
+import { dueWords, nextIntervalDays, scheduleReview } from "/review.mjs";
 import { parseVocabularyCsv } from "/csv.mjs";
 import { dailyStudyStats } from "/stats.mjs";
+import { mergeVocabulary } from "/backup.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.mjs";
 
@@ -11,11 +12,11 @@ const STORAGE_KEY = "lesson-vocabulary-v1";
 const DAILY_GOAL_KEY = "lesson-vocabulary-daily-goal-v1";
 const elements = Object.fromEntries([
   "settings-toggle", "settings-panel", "settings-form", "settings-status",
-  "settings-message", "api-type", "api-base-url", "api-model", "api-key", "api-prompt", "pdf-input", "csv-input",
+  "settings-message", "api-type", "api-base-url", "api-model", "api-key", "api-prompt", "pdf-input", "csv-input", "backup-input",
   "page-range", "import-panel", "import-title", "import-status", "import-progress",
   "import-progress-bar", "review-area", "cancel-import", "lesson-list",
   "total-count", "due-count", "empty-library", "clear-library", "book-select-label", "book-select",
-  "study-title", "study-counter", "study-direction", "review-due", "review-missed",
+  "study-title", "study-counter", "study-direction", "review-due", "review-all-due", "review-missed",
   "study-content", "export-button", "daily-progress-label", "daily-progress", "daily-goal-input",
   "save-daily-goal", "daily-goal-status", "storage-status", "export-legacy-button",
 ].map((id) => [id, document.getElementById(id)]));
@@ -150,10 +151,13 @@ function renderLibrary() {
   const lessons = [...new Set(bookWords.map(lessonName))].sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));
   const now = Date.now();
   const due = bookWords.filter((word) => !word.dueAt || word.dueAt <= now).length;
+  const allDue = dueWords(words, now).length;
   const missed = bookWords.filter((word) => word.needsPractice).length;
   const { reviewedToday } = dailyStudyStats(words);
   elements["total-count"].textContent = String(bookWords.length);
   elements["due-count"].textContent = String(due);
+  elements["review-all-due"].textContent = `全教材混合复习 · ${allDue}`;
+  elements["review-all-due"].disabled = allDue === 0;
   elements["review-missed"].textContent = `强化错词 · ${missed}`;
   elements["review-missed"].disabled = missed === 0;
   elements["daily-goal-input"].value = String(dailyGoal);
@@ -183,7 +187,16 @@ function startStudy(lesson) {
 function startDueStudy() {
   activeLesson = "今日复习";
   studyMode = "due";
-  studyWords = wordsForBook(words, activeBook).filter((word) => !word.dueAt || word.dueAt <= Date.now());
+  studyWords = dueWords(wordsForBook(words, activeBook));
+  studyIndex = 0;
+  renderLibrary();
+  renderStudy();
+}
+
+function startAllDueStudy() {
+  activeLesson = "全教材混合复习";
+  studyMode = "all_due";
+  studyWords = dueWords(words);
   studyIndex = 0;
   renderLibrary();
   renderStudy();
@@ -205,10 +218,12 @@ function renderStudy() {
     elements["study-title"].textContent = activeLesson || "选择一课开始";
     elements["study-counter"].textContent = "";
     const emptyMessage = studyMode === "due"
-      ? "今天没有到期词汇，继续保持。"
-      : studyMode === "missed"
-        ? "当前没有待强化错词。"
-        : activeLesson ? "本课还没有词汇。" : "从左侧选择课程，或导入教材 PDF。";
+      ? "本书今天没有到期词汇，继续保持。"
+      : studyMode === "all_due"
+        ? "所有教材今天都没有到期词汇。"
+        : studyMode === "missed"
+          ? "当前没有待强化错词。"
+          : activeLesson ? "本课还没有词汇。" : "从左侧选择课程，或导入教材 PDF。";
     elements["study-content"].innerHTML = `<div class="welcome-state"><div class="book-mark">あ</div><p>${emptyMessage}</p></div>`;
     return;
   }
@@ -232,11 +247,15 @@ function renderStudy() {
   const question = reverse
     ? `<p class="meaning">${escapeHtml(word.meaning)}</p>`
     : `<p class="word">${escapeHtml(word.word)}</p>`;
+  const source = studyMode === "all_due"
+    ? `<p class="source-label">${escapeHtml(bookName(word))} · ${escapeHtml(lessonName(word))}</p>`
+    : "";
   const answer = reverse
     ? `<p class="word">${escapeHtml(word.word)}</p><div class="reading">${escapeHtml(word.reading)}</div>${word.partOfSpeech ? `<p class="card-hint">${escapeHtml(word.partOfSpeech)}</p>` : ""}`
     : `<div class="reading">${escapeHtml(word.reading)}</div><p class="meaning">${escapeHtml(word.meaning)}</p>${word.partOfSpeech ? `<p class="card-hint">${escapeHtml(word.partOfSpeech)}</p>` : ""}`;
   elements["study-content"].innerHTML = `
     <div class="flashcard" id="flashcard" role="button" tabindex="0" aria-label="点击显示答案">
+      ${source}
       ${question}
       ${revealed ? `${answer}${word.example ? `<p class="example">${escapeHtml(word.example)}</p>` : ""}${word.mnemonic ? `<p class="mnemonic"><strong>个人助记</strong>${escapeHtml(word.mnemonic)}</p>` : ""}` : `<p class="card-hint">${reverse ? "想好日语单词后点击查看" : "想好后点击卡片，查看读音和释义"}</p>`}
     </div>
@@ -371,6 +390,7 @@ elements["study-direction"].addEventListener("change", () => {
 });
 
 elements["review-due"].addEventListener("click", startDueStudy);
+elements["review-all-due"].addEventListener("click", startAllDueStudy);
 elements["review-missed"].addEventListener("click", startMissedStudy);
 elements["save-daily-goal"].addEventListener("click", () => {
   const nextGoal = Number(elements["daily-goal-input"].value);
@@ -488,7 +508,6 @@ function cancelImport() {
 
 elements["cancel-import"].addEventListener("click", cancelImport);
 elements["clear-library"].addEventListener("click", clearLibrary);
-document.getElementById("review-due").addEventListener("click", startDueStudy);
 
 elements["pdf-input"].addEventListener("change", async (event) => {
   const file = event.target.files?.[0];
@@ -590,6 +609,42 @@ elements["csv-input"].addEventListener("change", async (event) => {
     importingBook = defaultBook;
     renderReview(items);
     setImportStatus(`读取完成，共 ${items.length} 个词条候选。检查书籍、课程和词条后再导入。`);
+  } catch (error) {
+    setImportStatus(error.message, true);
+  }
+});
+
+elements["backup-input"].addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  elements["backup-input"].value = "";
+  const taskId = ++currentPdfTask;
+  elements["import-panel"].hidden = false;
+  elements["import-title"].textContent = file.name;
+  elements["review-area"].replaceChildren();
+  elements["import-progress"].hidden = true;
+  try {
+    if (file.size > 20_000_000) throw new Error("备份文件过大，请先压缩或拆分。");
+    const backup = JSON.parse(await file.text());
+    const merged = mergeVocabulary(words, backup?.words);
+    if (taskId !== currentPdfTask) return;
+    if (merged.added === 0) {
+      setImportStatus(`没有新增词条；${merged.skipped} 个词条与当前词库重复。`);
+      return;
+    }
+    const accepted = window.confirm(
+      `备份中有 ${backup.words.length} 个词条，将新增 ${merged.added} 个，跳过重复 ${merged.skipped} 个。合并不会删除当前词库。继续吗？`,
+    );
+    if (!accepted || taskId !== currentPdfTask) {
+      setImportStatus("已取消备份导入。");
+      return;
+    }
+    const saved = await saveWords(merged.words);
+    if (!saved) {
+      setImportStatus("备份合并未保存，请检查数据库状态后重试。", true);
+      return;
+    }
+    setImportStatus(`备份合并完成：新增 ${merged.added} 个，跳过重复 ${merged.skipped} 个。`);
   } catch (error) {
     setImportStatus(error.message, true);
   }
