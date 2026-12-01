@@ -3,13 +3,15 @@ import { selectedPages } from "/page-range.mjs";
 import { bookName, wordsForBook } from "/library.mjs";
 import { dueWords, matchesStudyAnswer, nextIntervalDays, scheduleReview } from "/review.mjs";
 import { parseVocabularyCsv } from "/csv.mjs";
-import { dailyStudyStats, vocabularyProgress, writingAnswerAccuracy } from "/stats.mjs";
+import { dailyStudyStats, vocabularyProgress, weakVocabularyCount, writingAnswerAccuracy } from "/stats.mjs";
 import { mergeVocabulary } from "/backup.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.mjs";
 
 const STORAGE_KEY = "lesson-vocabulary-v1";
 const DAILY_GOAL_KEY = "lesson-vocabulary-daily-goal-v1";
+const TTS_SETTINGS_KEY = "lesson-vocabulary-tts-v1";
+const TTS_RATES = [0.75, 0.9, 1, 1.1, 1.25];
 const elements = Object.fromEntries([
   "settings-toggle", "settings-panel", "settings-form", "settings-status",
   "settings-message", "api-type", "api-base-url", "api-model", "api-key", "api-prompt", "pdf-input", "csv-input", "backup-input",
@@ -17,6 +19,7 @@ const elements = Object.fromEntries([
   "import-progress-bar", "review-area", "cancel-import", "lesson-list",
   "total-count", "reviewed-count", "due-count", "empty-library", "clear-library", "add-word", "book-select-label", "book-select",
   "study-title", "study-counter", "study-mode", "study-direction", "study-direction-label", "review-due", "review-all-due", "review-missed",
+  "tts-controls", "tts-voice", "tts-rate", "tts-preview", "tts-status",
   "study-content", "export-button", "daily-progress-label", "daily-progress", "daily-goal-input",
   "save-daily-goal", "daily-goal-status", "storage-status", "export-legacy-button",
 ].map((id) => [id, document.getElementById(id)]));
@@ -29,6 +32,7 @@ const apiTypePresets = {
 
 let words = [];
 let dailyGoal = loadDailyGoal();
+let ttsPreferences = loadTtsPreferences();
 let legacyBackup = null;
 let databaseReady = false;
 let savingWords = false;
@@ -49,6 +53,19 @@ function loadDailyGoal() {
     return [10, 20, 30, 50, 100].includes(savedGoal) ? savedGoal : 20;
   } catch {
     return 20;
+  }
+}
+
+function loadTtsPreferences() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(TTS_SETTINGS_KEY) || "{}");
+    const rate = Number(saved?.rate);
+    return {
+      voiceURI: typeof saved?.voiceURI === "string" ? saved.voiceURI : "auto",
+      rate: TTS_RATES.includes(rate) ? rate : 1,
+    };
+  } catch {
+    return { voiceURI: "auto", rate: 1 };
   }
 }
 
@@ -174,13 +191,17 @@ function renderLibrary() {
     const lessonWords = bookWords.filter((word) => lessonName(word) === lesson);
     const progress = vocabularyProgress(lessonWords);
     const accuracy = writingAnswerAccuracy(lessonWords);
+    const weakCount = weakVocabularyCount(lessonWords);
     const studySummary = accuracy.attempted
       ? `${accuracy.correct}/${accuracy.attempted} 答对 · 正确率 ${accuracy.percentage}%`
       : "尚无书写答题记录";
-    return `<button class="lesson-item ${lesson === activeLesson ? "active" : ""}" type="button" data-lesson="${escapeHtml(lesson)}"><span class="lesson-item-copy"><strong>${escapeHtml(lesson)}</strong><small>${progress.reviewed}/${progress.total} 已复习 · ${studySummary}</small></span><span class="lesson-item-percent">${progress.percentage}%</span></button>`;
+    return `<div class="lesson-row"><button class="lesson-item ${lesson === activeLesson ? "active" : ""}" type="button" data-lesson="${escapeHtml(lesson)}"><span class="lesson-item-copy"><strong>${escapeHtml(lesson)}</strong><small>${progress.reviewed}/${progress.total} 已复习 · ${weakCount} 待强化 · ${studySummary}</small></span><span class="lesson-item-percent">${progress.percentage}%</span></button>${weakCount ? `<button class="lesson-missed-button" type="button" data-missed-lesson="${escapeHtml(lesson)}">练错词</button>` : ""}</div>`;
   }).join("");
   elements["lesson-list"].querySelectorAll("[data-lesson]").forEach((button) => {
     button.addEventListener("click", () => startStudy(button.dataset.lesson));
+  });
+  elements["lesson-list"].querySelectorAll("[data-missed-lesson]").forEach((button) => {
+    button.addEventListener("click", () => startLessonMissedStudy(button.dataset.missedLesson));
   });
 }
 
@@ -226,6 +247,22 @@ function startMissedStudy() {
   renderStudy();
 }
 
+function startLessonMissedStudy(lesson) {
+  activeLesson = lesson;
+  studyMode = "lesson_missed";
+  writingAttempt = null;
+  studyWords = wordsForBook(words, activeBook)
+    .filter((word) => lessonName(word) === lesson && word.needsPractice)
+    .sort((a, b) => (b.mistakeCount || 0) - (a.mistakeCount || 0) || (a.dueAt || 0) - (b.dueAt || 0));
+  studyIndex = 0;
+  renderLibrary();
+  renderStudy();
+}
+
+function currentStudyTitle() {
+  return studyMode === "lesson_missed" ? `${activeLesson} · 错词强化` : activeLesson;
+}
+
 function renderWritingStudy(word) {
   const kanaMode = trainingMode === "kanji_to_kana";
   const kanaToKanjiMode = trainingMode === "kana_to_kanji";
@@ -243,7 +280,7 @@ function renderWritingStudy(word) {
   const source = studyMode === "all_due"
     ? `<p class="source-label">${escapeHtml(bookName(word))} · ${escapeHtml(lessonName(word))}</p>`
     : "";
-  elements["study-title"].textContent = activeLesson;
+  elements["study-title"].textContent = currentStudyTitle();
   elements["study-counter"].textContent = `${studyIndex + 1} / ${studyWords.length}`;
   const answerForm = canAnswer
     ? `<form id="writing-answer-form" class="writing-answer-form">
@@ -271,6 +308,7 @@ function renderWritingStudy(word) {
     </div>
     ${attempt ? feedback : answerForm}
     <div class="card-actions">
+      ${attempt && hasSpeechSynthesis() ? `<button class="button button-quiet" id="play-writing-answer" type="button">🔊 播放读音</button>` : ""}
       ${ratingActions}
       <button class="button button-quiet" id="edit-word" type="button">${canAnswer ? "编辑词条" : "补充词条信息"}</button>
       <button class="button button-delete" id="delete-word" type="button">删除此词</button>
@@ -315,6 +353,7 @@ function renderWritingStudy(word) {
     writingAttempt = null;
     renderWordEditor(word);
   });
+  document.getElementById("play-writing-answer")?.addEventListener("click", () => speakJapanese(word.reading || word.word));
   document.getElementById("delete-word").addEventListener("click", () => deleteWord(word));
   document.getElementById("skip-writing")?.addEventListener("click", () => {
     writingAttempt = null;
@@ -335,7 +374,7 @@ function renderStudy() {
   elements["study-mode"].value = trainingMode;
   elements["study-direction-label"].hidden = trainingMode !== "flashcard";
   if (!activeLesson || studyWords.length === 0) {
-    elements["study-title"].textContent = activeLesson || "选择一课开始";
+    elements["study-title"].textContent = activeLesson ? currentStudyTitle() : "选择一课开始";
     elements["study-counter"].textContent = "";
     const emptyMessage = studyMode === "due"
       ? "本书今天没有到期词汇，继续保持。"
@@ -343,12 +382,14 @@ function renderStudy() {
         ? "所有教材今天都没有到期词汇。"
         : studyMode === "missed"
           ? "当前没有待强化错词。"
+          : studyMode === "lesson_missed"
+            ? "本课暂无待强化错词。"
           : activeLesson ? "本课还没有词汇。" : "从左侧选择课程，或导入教材 PDF。";
     elements["study-content"].innerHTML = `<div class="welcome-state"><div class="book-mark">あ</div><p>${emptyMessage}</p></div>`;
     return;
   }
   if (studyIndex >= studyWords.length) {
-    elements["study-title"].textContent = activeLesson;
+    elements["study-title"].textContent = currentStudyTitle();
     elements["study-counter"].textContent = "已完成";
     elements["study-content"].innerHTML = `<div class="welcome-state"><div class="book-mark">✓</div><p>本轮完成，继续保持！</p><button class="button button-primary" id="restart-study" type="button">再背一轮</button></div>`;
     document.getElementById("restart-study").addEventListener("click", () => {
@@ -365,7 +406,7 @@ function renderStudy() {
   }
   const revealed = Boolean(word.revealed);
   const reverse = studyDirection === "cn_to_jp";
-  elements["study-title"].textContent = activeLesson;
+  elements["study-title"].textContent = currentStudyTitle();
   elements["study-counter"].textContent = `${studyIndex + 1} / ${studyWords.length}`;
   elements["study-direction"].value = studyDirection;
   const question = reverse
@@ -384,7 +425,7 @@ function renderStudy() {
       ${revealed ? `${answer}${word.example ? `<p class="example">${escapeHtml(word.example)}</p>` : ""}${word.mnemonic ? `<p class="mnemonic"><strong>个人助记</strong>${escapeHtml(word.mnemonic)}</p>` : ""}` : `<p class="card-hint">${reverse ? "想好日语单词后点击查看" : "想好后点击卡片，查看读音和释义"}</p>`}
     </div>
     <div class="card-actions">
-      ${"speechSynthesis" in window && (!reverse || revealed) ? `<button class="button button-quiet" id="play-word" type="button">🔊 播放读音</button>` : ""}
+      ${hasSpeechSynthesis() && (!reverse || revealed) ? `<button class="button button-quiet" id="play-word" type="button">🔊 播放读音</button>` : ""}
       ${revealed ? `<button class="button button-soft" id="mark-again" type="button">忘了 · 1天</button><button class="button button-soft" id="mark-hard" type="button">困难 · ${nextIntervalDays(word, "hard")}天</button><button class="button button-primary" id="mark-known" type="button">记得 · ${nextIntervalDays(word, "good")}天</button><button class="button button-primary" id="mark-easy" type="button">简单 · ${nextIntervalDays(word, "easy")}天</button>` : ""}
       <button class="button button-quiet" id="edit-word" type="button">编辑词条</button>
       <button class="button button-delete" id="delete-word" type="button">删除此词</button>
@@ -427,12 +468,70 @@ async function deleteWord(word) {
 }
 
 function speakJapanese(text) {
-  if (!("speechSynthesis" in window) || !window.SpeechSynthesisUtterance) return;
+  if (!hasSpeechSynthesis()) return;
   window.speechSynthesis.cancel();
   const utterance = new window.SpeechSynthesisUtterance(text);
   utterance.lang = "ja-JP";
-  utterance.voice = window.speechSynthesis.getVoices().find((voice) => voice.lang.toLowerCase().startsWith("ja")) || null;
+  const japaneseVoices = window.speechSynthesis.getVoices()
+    .filter((voice) => String(voice.lang || "").toLowerCase().startsWith("ja"));
+  utterance.voice = japaneseVoices.find((voice) => voice.voiceURI === ttsPreferences.voiceURI)
+    || japaneseVoices[0]
+    || null;
+  utterance.rate = ttsPreferences.rate;
   window.speechSynthesis.speak(utterance);
+}
+
+function hasSpeechSynthesis() {
+  return "speechSynthesis" in window && typeof window.SpeechSynthesisUtterance === "function";
+}
+
+function refreshTtsVoices() {
+  const voices = window.speechSynthesis.getVoices()
+    .filter((voice) => String(voice.lang || "").toLowerCase().startsWith("ja"))
+    .sort((a, b) => a.name.localeCompare(b.name, "ja"));
+  const options = ['<option value="auto">自动选择日语声音</option>']
+    .concat(voices.map((voice) => `<option value="${escapeHtml(voice.voiceURI)}">${escapeHtml(voice.name)}（${escapeHtml(voice.lang)}）</option>`));
+  elements["tts-voice"].innerHTML = options.join("");
+  const selectedVoiceAvailable = voices.some((voice) => voice.voiceURI === ttsPreferences.voiceURI);
+  if (ttsPreferences.voiceURI !== "auto" && voices.length > 0 && !selectedVoiceAvailable) {
+    ttsPreferences.voiceURI = "auto";
+    elements["tts-status"].textContent = "之前选择的发音人当前不可用，已切回自动选择。";
+  } else if (voices.length === 0) {
+    elements["tts-status"].textContent = "未检测到系统日语发音人；可在系统设置中安装日语语音。";
+  } else {
+    elements["tts-status"].textContent = "";
+  }
+  elements["tts-voice"].value = selectedVoiceAvailable ? ttsPreferences.voiceURI : "auto";
+}
+
+function persistTtsPreferences() {
+  try {
+    localStorage.setItem(TTS_SETTINGS_KEY, JSON.stringify(ttsPreferences));
+    elements["tts-status"].textContent = "语音偏好已保存在此浏览器。";
+    elements["tts-status"].classList.remove("error-text");
+  } catch (error) {
+    elements["tts-status"].textContent = `语音偏好保存失败：${error.message}`;
+    elements["tts-status"].classList.add("error-text");
+  }
+}
+
+function initializeTtsControls() {
+  if (!hasSpeechSynthesis()) {
+    elements["tts-controls"].hidden = true;
+    return;
+  }
+  elements["tts-rate"].value = String(ttsPreferences.rate);
+  refreshTtsVoices();
+  elements["tts-voice"].addEventListener("change", () => {
+    ttsPreferences.voiceURI = elements["tts-voice"].value;
+    persistTtsPreferences();
+  });
+  elements["tts-rate"].addEventListener("change", () => {
+    ttsPreferences.rate = Number(elements["tts-rate"].value);
+    persistTtsPreferences();
+  });
+  elements["tts-preview"].addEventListener("click", () => speakJapanese("日本語の発音を確認します。"));
+  window.speechSynthesis.addEventListener("voiceschanged", refreshTtsVoices);
 }
 
 function renderWordEditor(word, isNew = false) {
@@ -904,5 +1003,6 @@ elements["export-legacy-button"].addEventListener("click", () => {
 });
 
 renderLibrary();
+initializeTtsControls();
 loadSettings();
 initializeWords();

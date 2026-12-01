@@ -38,3 +38,7 @@ export function writingAnswerAccuracy(words) {
     percentage: attempted === 0 ? 0 : Math.round((correct / attempted) * 100),
   };
 }
+
+export function weakVocabularyCount(words) {
+  return words.filter((word) => word.needsPractice === true).length;
+}

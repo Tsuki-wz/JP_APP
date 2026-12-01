@@ -156,9 +156,25 @@
                   <option value="cn_to_jp">中文 → 日语</option>
                 </select>
               </label>
+              <div id="tts-controls" class="tts-controls">
+                <label class="tts-control-label">发音人
+                  <select id="tts-voice"><option value="auto">自动选择日语声音</option></select>
+                </label>
+                <label class="tts-control-label">语速
+                  <select id="tts-rate">
+                    <option value="0.75">慢</option>
+                    <option value="0.9">较慢</option>
+                    <option value="1">正常</option>
+                    <option value="1.1">较快</option>
+                    <option value="1.25">快</option>
+                  </select>
+                </label>
+                <button id="tts-preview" class="button button-quiet tts-preview" type="button">试听</button>
+              </div>
               <span id="study-counter" class="counter"></span>
             </div>
           </div>
+          <p id="tts-status" class="tts-status" aria-live="polite"></p>
           <div id="study-content" class="study-content">
             <div class="welcome-state">
               <div class="book-mark">あ</div>
@@ -167,7 +183,7 @@
           </div>
         </section>
       </section>
-      <footer>词库与学习记录保存在本机 SQLite 数据库；每日目标保存在当前浏览器。请定期导出备份。</footer>
+      <footer>词库与学习记录保存在本机 SQLite 数据库；每日目标和语音偏好保存在当前浏览器。请定期导出备份。</footer>
     </main>
     <script type="module" src="/app.js"></script>
   </body>

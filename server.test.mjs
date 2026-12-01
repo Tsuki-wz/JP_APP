@@ -8,7 +8,7 @@ import { selectedPages } from "./public/page-range.mjs";
 import { bookName, wordsForBook } from "./public/library.mjs";
 import { dueWords, matchesStudyAnswer, nextIntervalDays, normalizeJapaneseWord, normalizeKana, scheduleReview } from "./public/review.mjs";
 import { parseCsvRows, parseVocabularyCsv } from "./public/csv.mjs";
-import { dailyStudyStats, vocabularyProgress, writingAnswerAccuracy } from "./public/stats.mjs";
+import { dailyStudyStats, vocabularyProgress, weakVocabularyCount, writingAnswerAccuracy } from "./public/stats.mjs";
 import { mergeVocabulary } from "./public/backup.mjs";
 
 test("normalizes OpenAI SDK base URLs with or without a v1 suffix", () => {
@@ -134,6 +134,15 @@ test("aggregates writing-answer accuracy without counting self-rated flashcards"
     {},
   ]), { attempted: 5, correct: 4, percentage: 80 });
   assert.deepEqual(writingAnswerAccuracy([]), { attempted: 0, correct: 0, percentage: 0 });
+});
+
+test("counts only words explicitly marked for reinforcement", () => {
+  assert.equal(weakVocabularyCount([
+    { needsPractice: true },
+    { needsPractice: false },
+    { mistakeCount: 4 },
+    {},
+  ]), 1);
 });
 
 test("spaces reviews according to recall quality and increases successful intervals", () => {
