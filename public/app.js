@@ -17,7 +17,7 @@ const elements = Object.fromEntries([
   "total-count", "due-count", "empty-library", "clear-library", "book-select-label", "book-select",
   "study-title", "study-counter", "study-direction", "review-due", "review-missed",
   "study-content", "export-button", "daily-progress-label", "daily-progress", "daily-goal-input",
-  "save-daily-goal", "daily-goal-status",
+  "save-daily-goal", "daily-goal-status", "storage-status", "export-legacy-button",
 ].map((id) => [id, document.getElementById(id)]));
 
 const apiTypePresets = {
@@ -26,8 +26,11 @@ const apiTypePresets = {
   messages: { baseUrl: "https://api.anthropic.com", label: "Messages API" },
 };
 
-let words = loadWords();
+let words = [];
 let dailyGoal = loadDailyGoal();
+let legacyBackup = null;
+let databaseReady = false;
+let savingWords = false;
 let activeBook = "";
 let activeLesson = "";
 let studyDirection = "jp_to_cn";
@@ -36,15 +39,6 @@ let studyIndex = 0;
 let studyMode = "lesson";
 let currentPdfTask = 0;
 let importingBook = "";
-
-function loadWords() {
-  try {
-    const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
-    return Array.isArray(value) ? value : [];
-  } catch {
-    return [];
-  }
-}
 
 function loadDailyGoal() {
   try {
@@ -55,9 +49,85 @@ function loadDailyGoal() {
   }
 }
 
-function saveWords() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(words));
-  renderLibrary();
+async function saveWords(nextWords) {
+  if (!databaseReady || savingWords) {
+    elements["storage-status"].textContent = databaseReady
+      ? "正在保存词库，请稍后重试。"
+      : "数据库尚未连接，词库未保存。";
+    elements["storage-status"].classList.add("error-text");
+    return false;
+  }
+  savingWords = true;
+  try {
+    await api("/api/words", { words: nextWords }, "PUT");
+    words = nextWords;
+    if (studyWords.length) {
+      studyWords = studyWords
+        .map((word) => words.find((item) => item.id === word.id))
+        .filter(Boolean);
+    }
+    renderLibrary();
+    elements["storage-status"].textContent = legacyBackup
+      ? "词库已保存；旧浏览器数据仍保留，可单独导出。"
+      : "词库已保存在本机 SQLite 数据库。";
+    elements["storage-status"].classList.remove("error-text");
+    return true;
+  } catch (error) {
+    elements["storage-status"].textContent = `词库保存失败，修改仍保留在当前界面：${error.message}`;
+    elements["storage-status"].classList.add("error-text");
+    return false;
+  } finally {
+    savingWords = false;
+  }
+}
+
+async function initializeWords() {
+  try {
+    const stored = await api("/api/words");
+    words = stored.words;
+    let legacyWords = null;
+    let legacyInvalid = false;
+    try {
+      const legacyData = localStorage.getItem(STORAGE_KEY);
+      if (legacyData !== null) {
+        const parsed = JSON.parse(legacyData);
+        if (Array.isArray(parsed)) legacyWords = parsed;
+        else legacyInvalid = true;
+      }
+    } catch {
+      legacyInvalid = true;
+    }
+
+    if (legacyWords?.length) {
+      const migrationWords = legacyWords.map((word) => ({
+        ...word,
+        id: typeof word.id === "string" && word.id ? word.id : crypto.randomUUID(),
+      }));
+      const migration = await api("/api/words/migrate", { words: migrationWords });
+      const verified = await api("/api/words");
+      words = verified.words;
+      if (migration.migrated && JSON.stringify(words) === JSON.stringify(migrationWords)) {
+        localStorage.removeItem(STORAGE_KEY);
+      } else {
+        legacyBackup = legacyWords;
+      }
+    }
+
+    databaseReady = true;
+    renderLibrary();
+    if (legacyBackup) {
+      elements["storage-status"].textContent = "数据库已有词库，旧浏览器数据未覆盖且已保留；可单独导出旧词库。";
+      elements["export-legacy-button"].hidden = false;
+    } else if (legacyInvalid) {
+      elements["storage-status"].textContent = "数据库已连接，但旧浏览器词库格式异常，原数据未删除。";
+      elements["storage-status"].classList.add("error-text");
+    } else {
+      elements["storage-status"].textContent = "词库已保存在本机 SQLite 数据库。";
+    }
+  } catch (error) {
+    elements["storage-status"].textContent = `无法读取本机数据库：${error.message}。词库不会写入临时存储。`;
+    elements["storage-status"].classList.add("error-text");
+  }
 }
 
 function escapeHtml(value) {
@@ -196,16 +266,16 @@ function renderStudy() {
     document.getElementById("mark-known").addEventListener("click", () => rateWord(word, "good"));
     document.getElementById("mark-easy").addEventListener("click", () => rateWord(word, "easy"));
   }
-  document.getElementById("delete-word").addEventListener("click", () => {
+  document.getElementById("delete-word").addEventListener("click", async () => {
     if (!window.confirm(`确定删除“${word.word}”？此操作无法撤销。`)) return;
-    words = words.filter((item) => item !== word);
-    studyWords = studyWords.filter((item) => item !== word);
+    const saved = await saveWords(words.filter((item) => item.id !== word.id));
+    if (!saved) return;
+    studyWords = studyWords.filter((item) => item.id !== word.id);
     if (!wordsForBook(words, activeBook).length) {
       activeLesson = "";
       studyIndex = 0;
       studyMode = "lesson";
     }
-    saveWords();
     renderStudy();
   });
 }
@@ -245,7 +315,7 @@ function renderWordEditor(word) {
     </form>`;
   const form = document.getElementById("word-edit-form");
   form.querySelector('[name="word"]').focus();
-  form.addEventListener("submit", (event) => {
+  form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const formData = new FormData(form);
     const updated = Object.fromEntries(["book", "lesson", "word", "reading", "meaning", "partOfSpeech", "example", "mnemonic"]
@@ -263,15 +333,21 @@ function renderWordEditor(word) {
       return;
     }
     const categoryChanged = updated.book !== bookName(word) || updated.lesson !== lessonName(word);
-    Object.assign(word, updated);
+    const nextWords = words.map((item) => item.id === word.id ? { ...item, ...updated } : item);
+    const saved = await saveWords(nextWords);
+    if (!saved) {
+      form.querySelector(".edit-message").textContent = "保存失败，请检查数据库连接后重试。";
+      return;
+    }
+    const updatedWord = words.find((item) => item.id === word.id);
     if (categoryChanged) {
-      activeBook = bookName(word);
-      activeLesson = lessonName(word);
+      activeBook = bookName(updatedWord);
+      activeLesson = lessonName(updatedWord);
       studyMode = "lesson";
       studyWords = wordsForBook(words, activeBook).filter((item) => lessonName(item) === activeLesson);
-      studyIndex = studyWords.indexOf(word);
+      studyIndex = studyWords.indexOf(updatedWord);
+      renderLibrary();
     }
-    saveWords();
     renderStudy();
   });
   document.getElementById("cancel-word-edit").addEventListener("click", renderStudy);
@@ -315,30 +391,32 @@ elements["save-daily-goal"].addEventListener("click", () => {
   }
 });
 
-function rateWord(word, rating) {
-  Object.assign(word, scheduleReview(word, rating));
-  word.lastReviewDirection = studyDirection;
-  saveWords();
+async function rateWord(word, rating) {
+  const nextWords = words.map((item) => item.id === word.id
+    ? { ...item, ...scheduleReview(item, rating), lastReviewDirection: studyDirection }
+    : item);
+  const saved = await saveWords(nextWords);
+  if (!saved) return;
   studyIndex += 1;
   renderStudy();
 }
 
-function clearLibrary() {
+async function clearLibrary() {
   if (words.length === 0) return;
   if (!window.confirm(`确定删除所有书籍中的全部 ${words.length} 个词条？此操作无法撤销。`)) return;
-  words = [];
+  const saved = await saveWords([]);
+  if (!saved) return;
   activeBook = "";
   activeLesson = "";
   studyWords = [];
   studyIndex = 0;
   studyMode = "lesson";
-  saveWords();
   renderStudy();
 }
 
-async function api(path, body) {
+async function api(path, body, method) {
   const response = await fetch(path, {
-    method: body === undefined ? "GET" : "POST",
+    method: method || (body === undefined ? "GET" : "POST"),
     headers: body === undefined ? {} : { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -540,7 +618,7 @@ function renderReview(items) {
       <tbody>${rows}</tbody>
     </table></div>
     <div class="review-actions"><button class="button button-primary" id="save-import" type="button">加入词库</button></div>`;
-  document.getElementById("save-import").addEventListener("click", () => {
+  document.getElementById("save-import").addEventListener("click", async () => {
     const imported = [];
     elements["review-area"].querySelectorAll("tbody tr").forEach((row) => {
       const get = (field) => row.querySelector(`[data-field="${field}"]`);
@@ -562,9 +640,11 @@ function renderReview(items) {
         && String(word.reading || "").trim() === item.reading);
       if (!duplicate) imported.push({ ...item, id: crypto.randomUUID(), dueAt: Date.now() });
     });
-    words = words.concat(imported);
-    if (imported.length) activeBook = importingBook;
-    saveWords();
+    if (imported.length) {
+      const saved = await saveWords(words.concat(imported));
+      if (!saved) return;
+      activeBook = imported[0].book;
+    }
     setImportStatus(`已加入 ${imported.length} 个新词条（重复词已跳过）。`);
     elements["review-area"].replaceChildren();
     elements["import-progress"].hidden = true;
@@ -582,5 +662,17 @@ elements["export-button"].addEventListener("click", () => {
   URL.revokeObjectURL(url);
 });
 
+elements["export-legacy-button"].addEventListener("click", () => {
+  if (!legacyBackup) return;
+  const blob = new Blob([JSON.stringify({ version: 1, words: legacyBackup }, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "日语旧浏览器词库恢复备份.json";
+  link.click();
+  URL.revokeObjectURL(url);
+});
+
 renderLibrary();
 loadSettings();
+initializeWords();

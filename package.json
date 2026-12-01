@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",
+    "better-sqlite3": "^11.10.0",
     "openai": "^7.66.0",
     "pdfjs-dist": "^6.2.108"
   }

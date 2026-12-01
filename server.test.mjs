@@ -165,7 +165,8 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   });
   const settingsDir = await mkdtemp(join(tmpdir(), "japanese-vocabulary-"));
   const settingsPath = join(settingsDir, "ai-settings.json");
-  const app = createAppServer({ settingsPath });
+  const databasePath = join(settingsDir, "vocabulary.sqlite");
+  const app = createAppServer({ settingsPath, databasePath });
   let restartedApp;
   await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
@@ -251,7 +252,15 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     }),
   });
   assert.equal(rejectedPrompt.status, 400);
-  restartedApp = createAppServer({ settingsPath });
+  const words = [{ id: "word-1", book: "教材", lesson: "第1课", word: "勉強", reading: "べんきょう", dueAt: 123 }];
+  const savedWords = await fetch(`${appUrl}/api/words`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ words }),
+  });
+  assert.equal(savedWords.status, 200);
+  assert.deepEqual((await (await fetch(`${appUrl}/api/words`)).json()).words, words);
+  restartedApp = createAppServer({ settingsPath, databasePath });
   await new Promise((resolve) => restartedApp.listen(0, "127.0.0.1", resolve));
   const restartedUrl = `http://127.0.0.1:${restartedApp.address().port}`;
   const persistedSettings = await fetch(`${restartedUrl}/api/settings`);
@@ -261,6 +270,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   assert.equal(persisted.model, "test-model");
   assert.equal(persisted.prompt, "自定义提示词：只识别清单中的单词。");
   assert.equal("apiKey" in persisted, false);
+  assert.deepEqual((await (await fetch(`${restartedUrl}/api/words`)).json()).words, words);
   const persistedParse = await fetch(`${restartedUrl}/api/parse`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -274,13 +284,14 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
 test("uses the default prompt for existing settings files without one", async (t) => {
   const settingsDir = await mkdtemp(join(tmpdir(), "japanese-vocabulary-legacy-"));
   const settingsPath = join(settingsDir, "ai-settings.json");
+  const databasePath = join(settingsDir, "vocabulary.sqlite");
   await writeFile(settingsPath, JSON.stringify({
     apiType: "chat_completions",
     baseUrl: "https://api.example.com",
     model: "test-model",
     apiKey: "test-key",
   }));
-  const app = createAppServer({ settingsPath });
+  const app = createAppServer({ settingsPath, databasePath });
   await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
     await Promise.all([
@@ -290,4 +301,76 @@ test("uses the default prompt for existing settings files without one", async (t
   });
   const response = await fetch(`http://127.0.0.1:${app.address().port}/api/settings`);
   assert.equal((await response.json()).prompt, DEFAULT_EXTRACTION_PROMPT);
+});
+
+test("migrates legacy vocabulary only into an empty database and preserves it across restarts", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "japanese-vocabulary-db-"));
+  const databasePath = join(dataDir, "vocabulary.sqlite");
+  let app = createAppServer({ settingsPath: join(dataDir, "settings.json"), databasePath });
+  await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
+  let restartedApp;
+  let existingApp;
+  t.after(async () => {
+    for (const server of [app, restartedApp, existingApp]) {
+      if (server?.listening) {
+        await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      }
+    }
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  const appUrl = `http://127.0.0.1:${app.address().port}`;
+  const legacyWords = [
+    { id: "legacy-1", book: "旧教材", lesson: "第1课", word: "勉強", dueAt: 100 },
+    { id: "legacy-2", book: "旧教材", lesson: "第2课", word: "先生", reviewCount: 3 },
+  ];
+  const migration = await fetch(`${appUrl}/api/words/migrate`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ words: legacyWords }),
+  });
+  assert.equal(migration.status, 200);
+  assert.deepEqual(await migration.json(), { migrated: true, words: legacyWords });
+
+  const rejectedOverwrite = await fetch(`${appUrl}/api/words/migrate`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ words: [{ id: "stale", word: "旧数据" }] }),
+  });
+  assert.equal((await rejectedOverwrite.json()).migrated, false);
+
+  const invalidReplacement = await fetch(`${appUrl}/api/words`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ words: [{ id: "duplicate", word: "猫" }, { id: "duplicate", word: "犬" }] }),
+  });
+  assert.equal(invalidReplacement.status, 400);
+  assert.deepEqual((await (await fetch(`${appUrl}/api/words`)).json()).words, legacyWords);
+
+  await new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve()));
+  restartedApp = createAppServer({ settingsPath: join(dataDir, "settings.json"), databasePath });
+  await new Promise((resolve) => restartedApp.listen(0, "127.0.0.1", resolve));
+  const restartedUrl = `http://127.0.0.1:${restartedApp.address().port}`;
+  assert.deepEqual((await (await fetch(`${restartedUrl}/api/words`)).json()).words, legacyWords);
+
+  const existingDatabasePath = join(dataDir, "existing.sqlite");
+  existingApp = createAppServer({ settingsPath: join(dataDir, "settings.json"), databasePath: existingDatabasePath });
+  await new Promise((resolve) => existingApp.listen(0, "127.0.0.1", resolve));
+  const existingUrl = `http://127.0.0.1:${existingApp.address().port}`;
+  const currentWords = [{ id: "current", book: "新教材", lesson: "第1课", word: "猫" }];
+  const putWords = (url, words) => fetch(url, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ words }),
+  });
+  const migrateWords = (url) => fetch(`${url}/api/words/migrate`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ words: legacyWords }),
+  });
+  await putWords(`${existingUrl}/api/words`, currentWords);
+  assert.equal((await (await migrateWords(existingUrl)).json()).migrated, false);
+  await putWords(`${existingUrl}/api/words`, []);
+  assert.equal((await (await migrateWords(existingUrl)).json()).migrated, false);
+  assert.deepEqual((await (await fetch(`${existingUrl}/api/words`)).json()).words, []);
 });

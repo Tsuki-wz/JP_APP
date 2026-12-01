@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
+import { VocabularyStore, validateVocabulary } from "./storage.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const publicRoot = resolve(root, "public");
@@ -139,6 +140,13 @@ function defaultSettingsPath() {
   return join(appData, "ai-settings.json");
 }
 
+function defaultVocabularyPath() {
+  const appData = process.env.LOCALAPPDATA
+    ? join(process.env.LOCALAPPDATA, "JapaneseVocabularyApp")
+    : join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "JapaneseVocabularyApp");
+  return join(appData, "vocabulary.sqlite");
+}
+
 function loadAiSettings(settingsPath) {
   let settings;
   try {
@@ -249,7 +257,48 @@ function sendJson(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
-async function handleApi(request, response, pathname, settingsStore) {
+async function handleApi(request, response, pathname, settingsStore, vocabularyStore) {
+  if (request.method === "GET" && pathname === "/api/words") {
+    sendJson(response, 200, { words: vocabularyStore.getWords() });
+    return;
+  }
+
+  if (request.method === "PUT" && pathname === "/api/words") {
+    const body = await readJson(request);
+    let words;
+    try {
+      words = validateVocabulary(body?.words);
+    } catch (error) {
+      sendJson(response, 400, { error: error.message || "词库数据格式无效" });
+      return;
+    }
+    try {
+      vocabularyStore.replaceWords(words);
+      sendJson(response, 200, { saved: words.length });
+    } catch (error) {
+      sendJson(response, 500, { error: error.message || "词库保存失败" });
+    }
+    return;
+  }
+
+  if (request.method === "POST" && pathname === "/api/words/migrate") {
+    const body = await readJson(request);
+    let words;
+    try {
+      words = validateVocabulary(body?.words);
+    } catch (error) {
+      sendJson(response, 400, { error: error.message || "旧词库数据格式无效" });
+      return;
+    }
+    try {
+      const result = vocabularyStore.migrateLegacyWords(words);
+      sendJson(response, 200, result);
+    } catch (error) {
+      sendJson(response, 500, { error: error.message || "旧词库迁移失败" });
+    }
+    return;
+  }
+
   if (request.method === "GET" && pathname === "/api/settings") {
     const aiSettings = settingsStore.get();
     const apiType = aiSettings?.apiType ?? "chat_completions";
@@ -400,8 +449,12 @@ async function serveStatic(response, pathname) {
   }
 }
 
-export function createAppServer({ settingsPath = defaultSettingsPath() } = {}) {
+export function createAppServer({
+  settingsPath = defaultSettingsPath(),
+  databasePath = defaultVocabularyPath(),
+} = {}) {
   let aiSettings = loadAiSettings(settingsPath);
+  const vocabularyStore = new VocabularyStore(databasePath);
   const settingsStore = {
     get: () => aiSettings,
     set: async (settings) => {
@@ -409,18 +462,20 @@ export function createAppServer({ settingsPath = defaultSettingsPath() } = {}) {
       aiSettings = settings;
     },
   };
-  return createServer(async (request, response) => {
+  const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://localhost");
     try {
       if (url.pathname.startsWith("/api/")) {
-        await handleApi(request, response, url.pathname, settingsStore);
+        await handleApi(request, response, url.pathname, settingsStore, vocabularyStore);
       } else {
         await serveStatic(response, url.pathname);
       }
     } catch (error) {
-      sendJson(response, 400, { error: error.message || "请求处理失败" });
+      sendJson(response, 500, { error: error.message || "请求处理失败" });
     }
   });
+  server.on("close", () => vocabularyStore.close());
+  return server;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
