@@ -21,3 +21,20 @@ export function vocabularyProgress(words) {
     percentage: total === 0 ? 0 : Math.round((reviewed / total) * 100),
   };
 }
+
+export function writingAnswerAccuracy(words) {
+  let attempted = 0;
+  let correct = 0;
+  for (const word of words) {
+    const stats = word.writingAnswerStats || {};
+    const wordAttempts = Number.isFinite(stats.attempts) ? Math.max(0, Math.floor(stats.attempts)) : 0;
+    const wordCorrect = Number.isFinite(stats.correct) ? Math.max(0, Math.min(wordAttempts, Math.floor(stats.correct))) : 0;
+    attempted += wordAttempts;
+    correct += wordCorrect;
+  }
+  return {
+    attempted,
+    correct,
+    percentage: attempted === 0 ? 0 : Math.round((correct / attempted) * 100),
+  };
+}

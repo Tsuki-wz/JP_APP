@@ -3,7 +3,7 @@ import { selectedPages } from "/page-range.mjs";
 import { bookName, wordsForBook } from "/library.mjs";
 import { dueWords, matchesStudyAnswer, nextIntervalDays, scheduleReview } from "/review.mjs";
 import { parseVocabularyCsv } from "/csv.mjs";
-import { dailyStudyStats, vocabularyProgress } from "/stats.mjs";
+import { dailyStudyStats, vocabularyProgress, writingAnswerAccuracy } from "/stats.mjs";
 import { mergeVocabulary } from "/backup.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.mjs";
@@ -173,7 +173,11 @@ function renderLibrary() {
   elements["lesson-list"].innerHTML = lessons.map((lesson) => {
     const lessonWords = bookWords.filter((word) => lessonName(word) === lesson);
     const progress = vocabularyProgress(lessonWords);
-    return `<button class="lesson-item ${lesson === activeLesson ? "active" : ""}" type="button" data-lesson="${escapeHtml(lesson)}"><span class="lesson-item-copy"><strong>${escapeHtml(lesson)}</strong><small>${progress.reviewed}/${progress.total} 已复习</small></span><span class="lesson-item-percent">${progress.percentage}%</span></button>`;
+    const accuracy = writingAnswerAccuracy(lessonWords);
+    const studySummary = accuracy.attempted
+      ? `${accuracy.correct}/${accuracy.attempted} 答对 · 正确率 ${accuracy.percentage}%`
+      : "尚无书写答题记录";
+    return `<button class="lesson-item ${lesson === activeLesson ? "active" : ""}" type="button" data-lesson="${escapeHtml(lesson)}"><span class="lesson-item-copy"><strong>${escapeHtml(lesson)}</strong><small>${progress.reviewed}/${progress.total} 已复习 · ${studySummary}</small></span><span class="lesson-item-percent">${progress.percentage}%</span></button>`;
   }).join("");
   elements["lesson-list"].querySelectorAll("[data-lesson]").forEach((button) => {
     button.addEventListener("click", () => startStudy(button.dataset.lesson));
@@ -224,9 +228,16 @@ function startMissedStudy() {
 
 function renderWritingStudy(word) {
   const kanaMode = trainingMode === "kanji_to_kana";
-  const question = kanaMode ? word.word : word.meaning;
+  const kanaToKanjiMode = trainingMode === "kana_to_kanji";
+  const question = kanaMode ? word.word : kanaToKanjiMode ? word.reading : word.meaning;
   const expected = kanaMode ? word.reading : word.word;
   const targetName = kanaMode ? "假名读音" : "日语词条";
+  const missingField = question ? targetName : kanaMode ? "日语词条" : kanaToKanjiMode ? "假名读音" : "中文释义";
+  const prompt = kanaMode
+    ? "根据日语词条写出假名读音"
+    : kanaToKanjiMode
+      ? "根据假名写出日语词条"
+      : "根据中文释义写出日语词条";
   const canAnswer = Boolean(question && expected);
   const attempt = writingAttempt?.wordId === word.id ? writingAttempt : null;
   const source = studyMode === "all_due"
@@ -242,7 +253,7 @@ function renderWritingStudy(word) {
         <button class="button button-primary" type="submit">检查答案</button>
         <p id="writing-answer-status" class="edit-message error-text" aria-live="polite"></p>
       </form>`
-    : `<p class="writing-feedback error-text">词条缺少${question ? targetName : (kanaMode ? "日语词条" : "中文释义")}，请先补充后再练习。</p>`;
+    : `<p class="writing-feedback error-text">词条缺少${missingField}，请先补充后再练习。</p>`;
   const feedback = attempt
     ? `<p class="writing-feedback ${attempt.correct ? "success-text" : "error-text"}">${attempt.correct ? "回答正确。" : `答案不正确，正确答案：${escapeHtml(expected)}`}</p>`
     : "";
@@ -254,8 +265,9 @@ function renderWritingStudy(word) {
   elements["study-content"].innerHTML = `
     <div class="flashcard writing-prompt">
       ${source}
-      <p class="card-hint">${kanaMode ? "根据日语词条写出假名读音" : "根据中文释义写出日语词条"}</p>
-      <p class="${kanaMode ? "word" : "meaning"}">${escapeHtml(question || "未填写")}</p>
+      <p class="card-hint">${prompt}</p>
+      <p class="${kanaMode || kanaToKanjiMode ? "word" : "meaning"}">${escapeHtml(question || "未填写")}</p>
+      ${kanaToKanjiMode && word.meaning ? `<p class="card-hint">释义：${escapeHtml(word.meaning)}</p>` : ""}
     </div>
     ${attempt ? feedback : answerForm}
     <div class="card-actions">
@@ -267,7 +279,7 @@ function renderWritingStudy(word) {
   const form = document.getElementById("writing-answer-form");
   if (form) {
     form.querySelector('[name="answer"]').focus();
-    form.addEventListener("submit", (event) => {
+    form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const answer = String(new FormData(form).get("answer") || "").trim();
       if (!answer) {
@@ -276,8 +288,26 @@ function renderWritingStudy(word) {
       }
       writingAttempt = {
         wordId: word.id,
-        correct: matchesStudyAnswer(trainingMode, answer, expected),
+        correct: matchesStudyAnswer(trainingMode, answer, [expected, ...(Array.isArray(word.acceptedAnswers) ? word.acceptedAnswers : [])]),
       };
+      const nextWords = words.map((item) => {
+        if (item.id !== word.id) return item;
+        const stats = item.writingAnswerStats || {};
+        const attempts = Number.isInteger(stats.attempts) ? Math.max(0, stats.attempts) : 0;
+        const correct = Number.isInteger(stats.correct) ? Math.max(0, Math.min(attempts, stats.correct)) : 0;
+        return {
+          ...item,
+          writingAnswerStats: {
+            attempts: attempts + 1,
+            correct: correct + (writingAttempt.correct ? 1 : 0),
+          },
+        };
+      });
+      if (!await saveWords(nextWords)) {
+        writingAttempt = null;
+        form.querySelector("#writing-answer-status").textContent = "答案记录未能保存，请检查数据库连接后重试。";
+        return;
+      }
       renderStudy();
     });
   }
@@ -419,6 +449,7 @@ function renderWordEditor(word, isNew = false) {
         <label>日文<input name="word" maxlength="80" value="${escapeHtml(word.word)}" required></label>
         <label>假名读音<input name="reading" maxlength="80" value="${escapeHtml(word.reading)}"></label>
         <label>中文释义<input name="meaning" maxlength="200" value="${escapeHtml(word.meaning)}"></label>
+        <label class="wide">其他可接受答案（每行一个）<textarea name="acceptedAnswers" maxlength="1000" rows="2" placeholder="用于异体写法或同音词答案">${escapeHtml(Array.isArray(word.acceptedAnswers) ? word.acceptedAnswers.join("\n") : "")}</textarea></label>
         <label>词性<input name="partOfSpeech" maxlength="40" value="${escapeHtml(word.partOfSpeech)}"></label>
         <label class="wide">例句<textarea name="example" maxlength="500" rows="2">${escapeHtml(word.example)}</textarea></label>
         <label class="wide">个人助记<textarea name="mnemonic" maxlength="1000" rows="3" placeholder="写下联想、拆字或记忆线索">${escapeHtml(word.mnemonic)}</textarea></label>
@@ -436,6 +467,10 @@ function renderWordEditor(word, isNew = false) {
     const formData = new FormData(form);
     const updated = Object.fromEntries(["book", "lesson", "word", "reading", "meaning", "partOfSpeech", "example", "mnemonic"]
       .map((field) => [field, String(formData.get(field) || "").trim()]));
+    updated.acceptedAnswers = [...new Set(String(formData.get("acceptedAnswers") || "")
+      .split(/\r?\n/)
+      .map((answer) => answer.trim())
+      .filter((answer) => answer && answer !== updated.word))];
     if (!updated.book || !updated.lesson || !updated.word) {
       form.querySelector(".edit-message").textContent = "书籍、课程分类和日文单词不能为空。";
       return;

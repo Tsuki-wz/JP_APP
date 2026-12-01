@@ -8,7 +8,7 @@ import { selectedPages } from "./public/page-range.mjs";
 import { bookName, wordsForBook } from "./public/library.mjs";
 import { dueWords, matchesStudyAnswer, nextIntervalDays, normalizeJapaneseWord, normalizeKana, scheduleReview } from "./public/review.mjs";
 import { parseCsvRows, parseVocabularyCsv } from "./public/csv.mjs";
-import { dailyStudyStats, vocabularyProgress } from "./public/stats.mjs";
+import { dailyStudyStats, vocabularyProgress, writingAnswerAccuracy } from "./public/stats.mjs";
 import { mergeVocabulary } from "./public/backup.mjs";
 
 test("normalizes OpenAI SDK base URLs with or without a v1 suffix", () => {
@@ -126,6 +126,16 @@ test("reports reviewed vocabulary progress without calling it mastery", () => {
   assert.deepEqual(vocabularyProgress([]), { total: 0, reviewed: 0, percentage: 0 });
 });
 
+test("aggregates writing-answer accuracy without counting self-rated flashcards", () => {
+  assert.deepEqual(writingAnswerAccuracy([
+    { writingAnswerStats: { attempts: 3, correct: 2 } },
+    { writingAnswerStats: { attempts: 1, correct: 1 } },
+    { writingAnswerStats: { attempts: 1, correct: 4 } },
+    {},
+  ]), { attempted: 5, correct: 4, percentage: 80 });
+  assert.deepEqual(writingAnswerAccuracy([]), { attempted: 0, correct: 0, percentage: 0 });
+});
+
 test("spaces reviews according to recall quality and increases successful intervals", () => {
   const now = 1_000;
   assert.equal(nextIntervalDays({}, "again"), 1);
@@ -157,8 +167,12 @@ test("matches Japanese writing answers across kana scripts and full-width varian
   assert.equal(normalizeKana("カタカナ"), normalizeKana("かたかな"));
   assert.equal(normalizeKana("ｶﾀｶﾅ"), normalizeKana("かたかな"));
   assert.equal(normalizeKana("べん きょう"), normalizeKana("ベンキョウ"));
-  assert.equal(normalizeJapaneseWord(" ソフトウェア　エンジニア "), "ソフトウェアエンジニア");
+  assert.equal(normalizeJapaneseWord(" ソフトウェア　エンジニア "), "そふとうぇあえんじにあ");
   assert.equal(matchesStudyAnswer("kanji_to_kana", "ベンキョウ", "べんきょう"), true);
+  assert.equal(matchesStudyAnswer("kanji_to_kana", "ベンキョウ", ["べんきょう", "べんきょ"]), true);
+  assert.equal(matchesStudyAnswer("kana_to_kanji", "猫", "猫"), true);
+  assert.equal(matchesStudyAnswer("kana_to_kanji", "ネコ", ["猫", "ねこ"]), true);
+  assert.equal(matchesStudyAnswer("kana_to_kanji", "ねこ", "猫"), false);
   assert.equal(matchesStudyAnswer("meaning_to_word", "ねこ", "猫"), false);
   assert.equal(matchesStudyAnswer("meaning_to_word", "ＡＢＣ", "ABC"), true);
   assert.equal(matchesStudyAnswer("kanji_to_kana", "ねこ", ""), false);

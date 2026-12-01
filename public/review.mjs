@@ -15,13 +15,14 @@ export function normalizeKana(value) {
 }
 
 export function normalizeJapaneseWord(value) {
-  return String(value ?? "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+  return normalizeKana(value).toLowerCase();
 }
 
 export function matchesStudyAnswer(mode, answer, expected) {
   const normalize = mode === "kanji_to_kana" ? normalizeKana : normalizeJapaneseWord;
-  const normalizedExpected = normalize(expected);
-  return Boolean(normalizedExpected) && normalize(answer) === normalizedExpected;
+  const normalizedAnswer = normalize(answer);
+  const acceptedAnswers = Array.isArray(expected) ? expected : [expected];
+  return Boolean(normalizedAnswer) && acceptedAnswers.some((candidate) => normalize(candidate) === normalizedAnswer);
 }
 
 export function nextIntervalDays(word, rating) {
