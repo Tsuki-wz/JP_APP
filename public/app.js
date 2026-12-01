@@ -10,8 +10,11 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.mjs";
 
 const STORAGE_KEY = "lesson-vocabulary-v1";
 const DAILY_GOAL_KEY = "lesson-vocabulary-daily-goal-v1";
+const STUDY_PREFERENCES_KEY = "lesson-vocabulary-study-v1";
 const TTS_SETTINGS_KEY = "lesson-vocabulary-tts-v1";
 const TTS_RATES = [0.75, 0.9, 1, 1.1, 1.25];
+const STUDY_MODES = ["flashcard", "kanji_to_kana", "kana_to_kanji", "meaning_to_word"];
+const STUDY_DIRECTIONS = ["jp_to_cn", "cn_to_jp"];
 const elements = Object.fromEntries([
   "settings-toggle", "settings-panel", "settings-form", "settings-status",
   "settings-message", "api-type", "api-base-url", "api-model", "api-key", "api-prompt", "pdf-input", "csv-input", "backup-input",
@@ -32,14 +35,15 @@ const apiTypePresets = {
 
 let words = [];
 let dailyGoal = loadDailyGoal();
+const studyPreferences = loadStudyPreferences();
 let ttsPreferences = loadTtsPreferences();
 let legacyBackup = null;
 let databaseReady = false;
 let savingWords = false;
 let activeBook = "";
 let activeLesson = "";
-let studyDirection = "jp_to_cn";
-let trainingMode = "flashcard";
+let studyDirection = studyPreferences.direction;
+let trainingMode = studyPreferences.mode;
 let writingAttempt = null;
 let studyWords = [];
 let studyIndex = 0;
@@ -66,6 +70,32 @@ function loadTtsPreferences() {
     };
   } catch {
     return { voiceURI: "auto", rate: 1 };
+  }
+}
+
+function loadStudyPreferences() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STUDY_PREFERENCES_KEY) || "{}");
+    return {
+      mode: STUDY_MODES.includes(saved?.mode) ? saved.mode : "flashcard",
+      direction: STUDY_DIRECTIONS.includes(saved?.direction) ? saved.direction : "jp_to_cn",
+    };
+  } catch {
+    return { mode: "flashcard", direction: "jp_to_cn" };
+  }
+}
+
+function persistStudyPreferences() {
+  try {
+    localStorage.setItem(STUDY_PREFERENCES_KEY, JSON.stringify({
+      mode: trainingMode,
+      direction: studyDirection,
+    }));
+    elements["storage-status"].textContent = "练习偏好已保存在此浏览器。";
+    elements["storage-status"].classList.remove("error-text");
+  } catch (error) {
+    elements["storage-status"].textContent = `练习偏好保存失败：${error.message}`;
+    elements["storage-status"].classList.add("error-text");
   }
 }
 
@@ -634,6 +664,7 @@ elements["book-select"].addEventListener("change", () => {
 
 elements["study-direction"].addEventListener("change", () => {
   studyDirection = elements["study-direction"].value;
+  persistStudyPreferences();
   const currentWord = studyWords[studyIndex];
   if (currentWord) currentWord.revealed = false;
   renderStudy();
@@ -641,6 +672,7 @@ elements["study-direction"].addEventListener("change", () => {
 
 elements["study-mode"].addEventListener("change", () => {
   trainingMode = elements["study-mode"].value;
+  persistStudyPreferences();
   writingAttempt = null;
   const currentWord = studyWords[studyIndex];
   if (currentWord) currentWord.revealed = false;
