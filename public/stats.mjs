@@ -39,6 +39,20 @@ export function writingAnswerAccuracy(words) {
   };
 }
 
+export function recordWritingAnswer(word, isCorrect) {
+  const stats = word.writingAnswerStats || {};
+  const attempts = Number.isInteger(stats.attempts) ? Math.max(0, stats.attempts) : 0;
+  const correct = Number.isInteger(stats.correct) ? Math.max(0, Math.min(attempts, stats.correct)) : 0;
+  return {
+    ...word,
+    needsPractice: word.needsPractice === true || !isCorrect,
+    writingAnswerStats: {
+      attempts: attempts + 1,
+      correct: correct + (isCorrect ? 1 : 0),
+    },
+  };
+}
+
 export function weakVocabularyCount(words) {
   return words.filter((word) => word.needsPractice === true).length;
 }

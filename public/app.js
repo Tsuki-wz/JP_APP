@@ -3,7 +3,7 @@ import { selectedPages } from "/page-range.mjs";
 import { bookName, wordsForBook } from "/library.mjs";
 import { dueWords, matchesStudyAnswer, nextIntervalDays, scheduleReview } from "/review.mjs";
 import { parseVocabularyCsv } from "/csv.mjs";
-import { dailyStudyStats, vocabularyProgress, weakVocabularyCount, writingAnswerAccuracy } from "/stats.mjs";
+import { dailyStudyStats, recordWritingAnswer, vocabularyProgress, weakVocabularyCount, writingAnswerAccuracy } from "/stats.mjs";
 import { mergeVocabulary } from "/backup.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.mjs";
@@ -358,19 +358,9 @@ function renderWritingStudy(word) {
         wordId: word.id,
         correct: matchesStudyAnswer(trainingMode, answer, [expected, ...(Array.isArray(word.acceptedAnswers) ? word.acceptedAnswers : [])]),
       };
-      const nextWords = words.map((item) => {
-        if (item.id !== word.id) return item;
-        const stats = item.writingAnswerStats || {};
-        const attempts = Number.isInteger(stats.attempts) ? Math.max(0, stats.attempts) : 0;
-        const correct = Number.isInteger(stats.correct) ? Math.max(0, Math.min(attempts, stats.correct)) : 0;
-        return {
-          ...item,
-          writingAnswerStats: {
-            attempts: attempts + 1,
-            correct: correct + (writingAttempt.correct ? 1 : 0),
-          },
-        };
-      });
+      const nextWords = words.map((item) => item.id === word.id
+        ? recordWritingAnswer(item, writingAttempt.correct)
+        : item);
       if (!await saveWords(nextWords)) {
         writingAttempt = null;
         form.querySelector("#writing-answer-status").textContent = "答案记录未能保存，请检查数据库连接后重试。";

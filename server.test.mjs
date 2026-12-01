@@ -8,7 +8,7 @@ import { selectedPages } from "./public/page-range.mjs";
 import { bookName, wordsForBook } from "./public/library.mjs";
 import { dueWords, matchesStudyAnswer, nextIntervalDays, normalizeJapaneseWord, normalizeKana, scheduleReview } from "./public/review.mjs";
 import { parseCsvRows, parseVocabularyCsv } from "./public/csv.mjs";
-import { dailyStudyStats, vocabularyProgress, weakVocabularyCount, writingAnswerAccuracy } from "./public/stats.mjs";
+import { dailyStudyStats, recordWritingAnswer, vocabularyProgress, weakVocabularyCount, writingAnswerAccuracy } from "./public/stats.mjs";
 import { mergeVocabulary } from "./public/backup.mjs";
 
 test("normalizes OpenAI SDK base URLs with or without a v1 suffix", () => {
@@ -143,6 +143,17 @@ test("counts only words explicitly marked for reinforcement", () => {
     { mistakeCount: 4 },
     {},
   ]), 1);
+});
+
+test("records writing mistakes as weak words until a successful review clears them", () => {
+  const word = { needsPractice: false, writingAnswerStats: { attempts: 2, correct: 1 } };
+  const missed = recordWritingAnswer(word, false);
+  assert.equal(missed.needsPractice, true);
+  assert.deepEqual(missed.writingAnswerStats, { attempts: 3, correct: 1 });
+  const answered = recordWritingAnswer(missed, true);
+  assert.equal(answered.needsPractice, true);
+  assert.deepEqual(answered.writingAnswerStats, { attempts: 4, correct: 2 });
+  assert.equal(recordWritingAnswer({}, true).needsPractice, false);
 });
 
 test("spaces reviews according to recall quality and increases successful intervals", () => {
