@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f2eb">
+    <title>日语词汇背诵</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">JAPANESE VOCABULARY</p>
+          <h1>日语词汇背诵</h1>
+        </div>
+        <button id="settings-toggle" class="button button-quiet" type="button">AI 设置</button>
+      </header>
+
+      <section id="settings-panel" class="panel settings-panel" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">在线 AI</p>
+            <h2>服务设置</h2>
+          </div>
+          <span id="settings-status" class="status-dot">未配置</span>
+        </div>
+        <p class="muted">支持 OpenAI 兼容 Chat Completions、OpenAI Responses 和 Anthropic Messages。密钥持久保存在本机用户配置目录，不会通过设置接口返回；留空可沿用已保存的密钥。</p>
+        <form id="settings-form" class="settings-grid">
+          <label>API 类型
+            <select id="api-type">
+              <option value="chat_completions">Chat Completions（OpenAI 兼容）</option>
+              <option value="responses">Responses API（OpenAI）</option>
+              <option value="messages">Messages API（Anthropic）</option>
+            </select>
+          </label>
+          <label>API 地址
+            <input id="api-base-url" type="url" value="https://api.deepseek.com" required>
+          </label>
+          <label>模型名称
+            <input id="api-model" type="text" value="deepseek-chat" required>
+          </label>
+          <label class="wide">API 密钥
+            <input id="api-key" type="password" autocomplete="off" placeholder="粘贴 API 密钥；留空沿用已保存密钥">
+          </label>
+          <div class="wide form-actions">
+            <button class="button button-primary" type="submit">保存到本机</button>
+            <span id="settings-message" class="muted"></span>
+          </div>
+        </form>
+      </section>
+
+      <section class="hero panel">
+        <div class="hero-copy">
+          <p class="eyebrow">按课学习 · 间隔复习</p>
+          <h2>把教材变成你的词库</h2>
+          <p class="muted">只提取明确词汇表或单词清单中的单词行；请填写词汇表所在页码，正文、对话和练习内容不会导入。</p>
+        </div>
+        <div class="upload-controls">
+          <label class="page-range-label">页码范围
+            <input id="page-range" type="text" inputmode="numeric" placeholder="例如 12-18；留空整本">
+          </label>
+          <label class="button button-primary upload-button" for="pdf-input">选择 PDF
+            <input id="pdf-input" type="file" accept="application/pdf,.pdf" hidden>
+          </label>
+        </div>
+      </section>
+
+      <section id="import-panel" class="panel import-panel" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">PDF IMPORT</p>
+            <h2 id="import-title">导入词汇</h2>
+          </div>
+          <button id="cancel-import" class="button button-quiet" type="button">取消</button>
+        </div>
+        <p id="import-status" class="muted" aria-live="polite"></p>
+        <div id="import-progress" class="progress-track" hidden><div id="import-progress-bar"></div></div>
+        <div id="review-area"></div>
+      </section>
+
+      <section class="dashboard">
+        <aside class="panel lesson-panel">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">YOUR BOOK</p>
+              <h2>课程</h2>
+            </div>
+            <button id="export-button" class="icon-button" type="button" aria-label="导出备份" title="导出备份">↓</button>
+          </div>
+          <label class="book-select-label" id="book-select-label" hidden>当前书籍
+            <select id="book-select"></select>
+          </label>
+          <div class="stats-row">
+            <div><strong id="total-count">0</strong><span>词汇</span></div>
+            <div><strong id="due-count">0</strong><span>待复习</span></div>
+          </div>
+          <button id="review-due" class="button button-review" type="button">开始今日复习</button>
+          <button id="clear-library" class="button button-delete-all" type="button" hidden>清空所有书籍</button>
+          <nav id="lesson-list" class="lesson-list" aria-label="课程列表"></nav>
+          <p id="empty-library" class="empty-note">导入 PDF 后，课程会显示在这里。</p>
+        </aside>
+
+        <section class="panel study-panel">
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">STUDY SESSION</p>
+              <h2 id="study-title">选择一课开始</h2>
+            </div>
+            <span id="study-counter" class="counter"></span>
+          </div>
+          <div id="study-content" class="study-content">
+            <div class="welcome-state">
+              <div class="book-mark">あ</div>
+              <p>从左侧选择课程，或导入教材 PDF。</p>
+            </div>
+          </div>
+        </section>
+      </section>
+      <footer>词库与学习记录保存在本机浏览器。请定期导出备份。</footer>
+    </main>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

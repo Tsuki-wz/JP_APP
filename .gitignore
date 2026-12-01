@@ -1,0 +1,8 @@
+node_modules/
+*.pdf
+.env
+.env.*
+!.env.example
+*.tmp
+Thumbs.db
+.DS_Store
