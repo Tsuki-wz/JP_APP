@@ -262,7 +262,24 @@ function sendJson(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
-async function handleApi(request, response, pathname, settingsStore, vocabularyStore) {
+function requestHostname(request) {
+  const host = String(request.headers.host || "").toLowerCase();
+  return host.startsWith("[") ? host.slice(1, host.indexOf("]")) : host.replace(/:\d+$/, "");
+}
+
+function canManageAiSettings(request, adminEmail, accessAuthenticationEnabled) {
+  const hostname = requestHostname(request);
+  if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1") return true;
+  if (!accessAuthenticationEnabled) return false;
+  const authenticatedEmail = request.headers["cf-access-authenticated-user-email"];
+  return Boolean(
+    adminEmail
+      && typeof authenticatedEmail === "string"
+      && authenticatedEmail.trim().toLowerCase() === adminEmail.trim().toLowerCase(),
+  );
+}
+
+async function handleApi(request, response, pathname, settingsStore, vocabularyStore, adminEmail, accessAuthenticationEnabled) {
   if (request.method === "GET" && pathname === "/api/words") {
     sendJson(response, 200, { words: vocabularyStore.getWords() });
     return;
@@ -305,10 +322,16 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
   }
 
   if (request.method === "GET" && pathname === "/api/settings") {
+    const canEdit = canManageAiSettings(request, adminEmail, accessAuthenticationEnabled);
     const aiSettings = settingsStore.get();
+    if (!canEdit) {
+      sendJson(response, 200, { configured: Boolean(aiSettings), canEdit: false });
+      return;
+    }
     const apiType = aiSettings?.apiType ?? "chat_completions";
     sendJson(response, 200, {
       configured: Boolean(aiSettings),
+      canEdit: true,
       apiType,
       baseUrl: aiSettings?.baseUrl ?? (apiType === "chat_completions" ? "https://api.deepseek.com" : providerBaseUrl(apiType)),
       model: aiSettings?.model ?? "deepseek-chat",
@@ -318,6 +341,10 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
   }
 
   if (request.method === "POST" && pathname === "/api/settings") {
+    if (!canManageAiSettings(request, adminEmail, accessAuthenticationEnabled)) {
+      sendJson(response, 403, { error: "仅管理员可以修改 AI 设置" });
+      return;
+    }
     const body = await readJson(request);
     const apiType = String(body.apiType || "chat_completions");
     const baseUrl = String(body.baseUrl || "").trim();
@@ -457,6 +484,8 @@ async function serveStatic(response, pathname) {
 export function createAppServer({
   settingsPath = defaultSettingsPath(),
   databasePath = defaultVocabularyPath(),
+  adminEmail = process.env.AI_ADMIN_EMAIL || "",
+  accessAuthenticationEnabled = process.env.CLOUDFLARE_ACCESS_ENABLED === "true",
 } = {}) {
   const vocabularyStore = new VocabularyStore(databasePath);
   const storedAiSettings = vocabularyStore.getAppSetting("ai_settings");
@@ -477,7 +506,7 @@ export function createAppServer({
     const url = new URL(request.url, "http://localhost");
     try {
       if (url.pathname.startsWith("/api/")) {
-        await handleApi(request, response, url.pathname, settingsStore, vocabularyStore);
+        await handleApi(request, response, url.pathname, settingsStore, vocabularyStore, adminEmail, accessAuthenticationEnabled);
       } else {
         await serveStatic(response, url.pathname);
       }

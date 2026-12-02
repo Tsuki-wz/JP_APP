@@ -733,6 +733,9 @@ async function api(path, body, method) {
 async function loadSettings() {
   try {
     const settings = await api("/api/settings");
+    elements["settings-toggle"].hidden = !settings.canEdit;
+    elements["settings-panel"].hidden = !settings.canEdit;
+    if (!settings.canEdit) return;
     const apiType = apiTypePresets[settings.apiType] ? settings.apiType : "chat_completions";
     elements["api-type"].value = apiType;
     elements["api-base-url"].value = settings.baseUrl;

@@ -39,3 +39,27 @@
 - 词汇提取提示词可在“AI 设置”中编辑并持久化；旧 JSON 配置文件会自动迁移到 SQLite，缺少提示词时采用内置默认提示词。
 - Chat Completions 与 Responses 由 OpenAI SDK 调用，Messages 由 Anthropic SDK 调用；兼容服务需支持对应协议和图像输入。
 - PDF 按页分批处理，AI 结果需校对。
+
+## Cloudflare Access 管理权限
+
+通过 Cloudflare Tunnel 共享应用时，可在运行 Node 服务的进程中设置 `AI_ADMIN_EMAIL` 为管理员邮箱。服务只接受本机访问，或启用 Cloudflare Access 后（设置 `CLOUDFLARE_ACCESS_ENABLED=true`），由 Access 转发的 `Cf-Access-Authenticated-User-Email` 与该管理员邮箱匹配时，才显示并允许修改 AI 设置；其他访问者仍可学习和使用 PDF 识别，但不能读取或更改 AI 配置。未启用 Access 或未配置 `AI_ADMIN_EMAIL` 时，远程访问不会获得 AI 设置管理权限。
+
+Windows PowerShell 示例（替换为管理员实际使用的邮箱，并在启动应用前执行）：
+
+```powershell
+$env:AI_ADMIN_EMAIL = "owner@example.com"
+$env:CLOUDFLARE_ACCESS_ENABLED = "true"
+npm start
+```
+
+若将 Tunnel 设为无需登录的公开访问，不要设置 `CLOUDFLARE_ACCESS_ENABLED`；此时 AI 设置只可从本机管理。公开访问也意味着任何访客都能编辑同一份词库并调用已配置的 PDF AI 识别服务。
+
+### 后台服务意外停止
+
+在项目文件夹打开 PowerShell，运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\start-public.ps1
+```
+
+脚本会检查 4173 端口和 Tunnel 进程，只启动停止的服务，避免重复启动。日志保存在 `%LOCALAPPDATA%\JapaneseVocabularyApp\logs`。电脑重启后也可运行此脚本恢复。

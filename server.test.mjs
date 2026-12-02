@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { request as httpRequest } from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,117 @@ import { mergeVocabulary } from "./public/backup.mjs";
 test("normalizes OpenAI SDK base URLs with or without a v1 suffix", () => {
   assert.equal(openAIBaseUrl("https://api.example.com"), "https://api.example.com/v1");
   assert.equal(openAIBaseUrl("https://api.example.com/v1/"), "https://api.example.com/v1");
+});
+
+test("limits AI settings details and updates to the configured Cloudflare Access admin", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "japanese-vocabulary-admin-"));
+  const app = createAppServer({
+    settingsPath: join(dataDir, "settings.json"),
+    databasePath: join(dataDir, "vocabulary.sqlite"),
+    adminEmail: "owner@example.com",
+    accessAuthenticationEnabled: true,
+  });
+  await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  const appUrl = `http://127.0.0.1:${app.address().port}`;
+  const tunnelRequest = (path, options = {}) => new Promise((resolve, reject) => {
+    const url = new URL(path, appUrl);
+    const req = httpRequest({
+      hostname: "127.0.0.1",
+      port: url.port,
+      path: url.pathname,
+      method: options.method || "GET",
+      headers: { host: "jpapp.augmentproxy.eu.cc", ...options.headers },
+    }, (response) => {
+      const chunks = [];
+      response.on("data", (chunk) => chunks.push(chunk));
+      response.on("end", () => resolve({
+        status: response.statusCode,
+        json: async () => JSON.parse(Buffer.concat(chunks).toString("utf8")),
+      }));
+    });
+    req.on("error", reject);
+    if (options.body) req.write(options.body);
+    req.end();
+  });
+  const localSettings = await fetch(`${appUrl}/api/settings`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      apiType: "chat_completions",
+      baseUrl: "https://api.example.com",
+      model: "private-model",
+      apiKey: "private-key",
+      prompt: "private prompt",
+    }),
+  });
+  assert.equal(localSettings.status, 200);
+
+  const remoteHeaders = { host: "jpapp.augmentproxy.eu.cc" };
+  const userSettingsResponse = await tunnelRequest("/api/settings", { headers: remoteHeaders });
+  const userSettings = await userSettingsResponse.json();
+  assert.deepEqual(userSettings, { configured: true, canEdit: false });
+
+  const rejectedUpdate = await tunnelRequest("/api/settings", {
+    method: "POST",
+    headers: { ...remoteHeaders, "content-type": "application/json" },
+    body: JSON.stringify({
+      apiType: "chat_completions",
+      baseUrl: "https://attacker.example.com",
+      model: "changed-model",
+      apiKey: "changed-key",
+      prompt: "changed prompt",
+    }),
+  });
+  assert.equal(rejectedUpdate.status, 403);
+
+  const adminSettingsResponse = await tunnelRequest("/api/settings", {
+    headers: { ...remoteHeaders, "cf-access-authenticated-user-email": "OWNER@example.com" },
+  });
+  const adminSettings = await adminSettingsResponse.json();
+  assert.equal(adminSettings.canEdit, true);
+  assert.equal(adminSettings.model, "private-model");
+  assert.equal(adminSettings.prompt, "private prompt");
+  assert.equal("apiKey" in adminSettings, false);
+});
+
+test("does not trust a spoofed Access identity header when Access auth is disabled", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "japanese-vocabulary-public-"));
+  const app = createAppServer({
+    settingsPath: join(dataDir, "settings.json"),
+    databasePath: join(dataDir, "vocabulary.sqlite"),
+    adminEmail: "owner@example.com",
+    accessAuthenticationEnabled: false,
+  });
+  await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  const url = new URL(`http://127.0.0.1:${app.address().port}/api/settings`);
+  const response = await new Promise((resolve, reject) => {
+    const req = httpRequest({
+      hostname: "127.0.0.1",
+      port: url.port,
+      path: url.pathname,
+      headers: {
+        host: "jpapp.augmentproxy.eu.cc",
+        "cf-access-authenticated-user-email": "owner@example.com",
+      },
+    }, (result) => {
+      const chunks = [];
+      result.on("data", (chunk) => chunks.push(chunk));
+      result.on("end", () => resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  assert.deepEqual(response, { configured: false, canEdit: false });
 });
 
 test("parses JSON returned in a markdown fence or with surrounding text", () => {
