@@ -183,5 +183,14 @@ footer { padding: 20px 4px 0; text-align: center; font-size: 11px; }
   .settings-grid .wide { grid-column: auto; }
   .word-edit-grid { grid-template-columns: 1fr; }
   .word-edit-grid .wide { grid-column: auto; }
-  .study-tools { align-items: flex-end; flex-direction: column; gap: 5px; }
+  .study-panel .section-heading { align-items: stretch; flex-direction: column; gap: 14px; }
+  .study-tools { width: 100%; align-items: stretch; flex-direction: column; gap: 8px; }
+  .study-mode-label, .study-direction-label { width: 100%; justify-content: space-between; }
+  .study-mode-label select, .study-direction-label select { max-width: 62%; }
+  .tts-controls { width: 100%; justify-content: space-between; gap: 6px; }
+  .tts-control-label { justify-content: space-between; }
+  .tts-controls .tts-control-label:first-child { flex: 1 1 100%; }
+  .tts-control-label:first-child select { max-width: 70%; }
+  .study-content { min-height: 265px; }
+  .welcome-state { min-height: 235px; }
 }
