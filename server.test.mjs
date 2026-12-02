@@ -42,10 +42,11 @@ test("keeps only Japanese headwords assigned to a page in the submitted batch", 
   }]);
 });
 
-test("supports whole-book imports and limits selected lesson ranges to 20 pages", () => {
+test("supports whole-book imports and selected ranges longer than 20 pages", () => {
   assert.deepEqual(selectedPages("12-18", 218), [12, 13, 14, 15, 16, 17, 18]);
+  assert.equal(selectedPages("1-21", 218).length, 21);
   assert.equal(selectedPages("", 218).length, 218);
-  assert.throws(() => selectedPages("1-21", 218), /最多处理 20 页/);
+  assert.deepEqual(selectedPages("198-218", 218), Array.from({ length: 21 }, (_, index) => index + 198));
   assert.throws(() => selectedPages("219", 218), /页码范围无效/);
 });
 
@@ -218,6 +219,11 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     let body = "";
     for await (const chunk of request) body += chunk;
     received.push({ url: request.url, headers: request.headers, body: JSON.parse(body) });
+    if (request.url === "/v1/responses" && received.at(-1).body.model === "responses-image-rejected") {
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Model 'test-model' does not support image inputs." } }));
+      return;
+    }
     response.writeHead(200, { "content-type": "application/json" });
     if (request.url === "/v1/chat/completions") {
       response.end(JSON.stringify({ choices: [{ message: { content: assistantJson } }] }));
@@ -318,6 +324,25 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
       assert.equal(requestBody.messages[0].content.some((part) => part.type === "image" && part.source.data === "Zm9v"), true);
     }
   }
+  const rejectedSettings = await fetch(`${appUrl}/api/settings`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      apiType: "responses", baseUrl: upstreamUrl, model: "responses-image-rejected", apiKey: "",
+    }),
+  });
+  assert.equal(rejectedSettings.status, 200);
+  const requestsBeforeRejection = received.length;
+  const rejectedResponse = await fetch(`${appUrl}/api/parse`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ pages: [{ page: 12, image: "data:image/jpeg;base64,Zm9v" }] }),
+  });
+  assert.equal(rejectedResponse.status, 502);
+  assert.match((await rejectedResponse.json()).error, /标准 input_image 格式/);
+  assert.equal(received.length, requestsBeforeRejection + 1);
+  assert.equal(received.at(-1).url, "/v1/responses");
+
   const updatedSettings = await fetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -328,8 +353,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   });
   assert.equal(updatedSettings.status, 200);
   assert.equal((await updatedSettings.json()).prompt, "自定义提示词：只识别清单中的单词。");
-  assert.match(await readFile(settingsPath, "utf8"), /test-key/);
-  assert.match(await readFile(settingsPath, "utf8"), /自定义提示词：只识别清单中的单词。/);
+  await assert.rejects(readFile(settingsPath), { code: "ENOENT" });
   const rejectedPrompt = await fetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -368,7 +392,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   assert.equal(received.at(-1).body.messages[0].content[0].text, "自定义提示词：只识别清单中的单词。");
 });
 
-test("uses the default prompt for existing settings files without one", async (t) => {
+test("migrates existing AI settings files into SQLite and uses the default prompt", async (t) => {
   const settingsDir = await mkdtemp(join(tmpdir(), "japanese-vocabulary-legacy-"));
   const settingsPath = join(settingsDir, "ai-settings.json");
   const databasePath = join(settingsDir, "vocabulary.sqlite");
@@ -378,16 +402,22 @@ test("uses the default prompt for existing settings files without one", async (t
     model: "test-model",
     apiKey: "test-key",
   }));
-  const app = createAppServer({ settingsPath, databasePath });
+  let app = createAppServer({ settingsPath, databasePath });
   await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
-    await Promise.all([
-      new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve())),
-      rm(settingsDir, { recursive: true, force: true }),
-    ]);
+    if (app.listening) await new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve()));
+    await rm(settingsDir, { recursive: true, force: true });
   });
   const response = await fetch(`http://127.0.0.1:${app.address().port}/api/settings`);
-  assert.equal((await response.json()).prompt, DEFAULT_EXTRACTION_PROMPT);
+  const settings = await response.json();
+  assert.equal(settings.configured, true);
+  assert.equal(settings.prompt, DEFAULT_EXTRACTION_PROMPT);
+  await new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve()));
+  await rm(settingsPath);
+  app = createAppServer({ settingsPath, databasePath });
+  await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
+  const restartedResponse = await fetch(`http://127.0.0.1:${app.address().port}/api/settings`);
+  assert.equal((await restartedResponse.json()).configured, true);
 });
 
 test("migrates legacy vocabulary only into an empty database and preserves it across restarts", async (t) => {

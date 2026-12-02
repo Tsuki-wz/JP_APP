@@ -54,7 +54,7 @@ let importingBook = "";
 function loadDailyGoal() {
   try {
     const savedGoal = Number(localStorage.getItem(DAILY_GOAL_KEY));
-    return [10, 20, 30, 50, 100].includes(savedGoal) ? savedGoal : 20;
+    return Number.isInteger(savedGoal) && savedGoal >= 1 && savedGoal <= 1000 ? savedGoal : 20;
   } catch {
     return 20;
   }
@@ -674,8 +674,8 @@ elements["review-all-due"].addEventListener("click", startAllDueStudy);
 elements["review-missed"].addEventListener("click", startMissedStudy);
 elements["save-daily-goal"].addEventListener("click", () => {
   const nextGoal = Number(elements["daily-goal-input"].value);
-  if (![10, 20, 30, 50, 100].includes(nextGoal)) {
-    elements["daily-goal-status"].textContent = "请选择列表中的目标。";
+  if (!Number.isInteger(nextGoal) || nextGoal < 1 || nextGoal > 1000) {
+    elements["daily-goal-status"].textContent = "请输入 1 到 1000 之间的整数。";
     elements["daily-goal-status"].classList.add("error-text");
     return;
   }
@@ -768,7 +768,7 @@ elements["settings-form"].addEventListener("submit", async (event) => {
       prompt: elements["api-prompt"].value,
     });
     elements["api-key"].value = "";
-    elements["settings-message"].textContent = "已安全保存到本机配置文件。";
+    elements["settings-message"].textContent = "已安全保存到本机 SQLite 数据库。";
     elements["settings-message"].classList.remove("error-text");
     elements["settings-status"].textContent = `已配置 · ${apiTypePresets[settings.apiType].label} · ${settings.model}`;
     elements["settings-status"].classList.add("ready");
@@ -826,19 +826,19 @@ elements["pdf-input"].addEventListener("change", async (event) => {
     const data = new Uint8Array(await file.arrayBuffer());
     const pdf = await pdfjsLib.getDocument({ data }).promise;
     const pageRange = elements["page-range"].value;
-    if (!pageRange.trim() && pdf.numPages > 20) {
-      const requestCount = Math.ceil(pdf.numPages / 4);
+    const pageNumbers = selectedPages(pageRange, pdf.numPages);
+    if (pageNumbers.length > 20) {
+      const requestCount = Math.ceil(pageNumbers.length / 4);
       const accepted = window.confirm(
-        `这份 PDF 共 ${pdf.numPages} 页。整本导入会把页面图片发送给视觉 AI，预计约 ${requestCount} 次请求；耗时和费用取决于 AI 服务。确定继续吗？\n\n取消后可填写一课的页码范围（如 12-18）再导入。`,
+        `本次将处理 ${pageNumbers.length} 页，并把页面图片发送给视觉 AI，预计约 ${requestCount} 次请求；耗时和费用取决于 AI 服务。确定继续吗？\n\n取消后可缩小页码范围，按课程分批导入。`,
       );
       if (!accepted) {
-        setImportStatus("已取消整本导入。填写一课的页码范围后，可重新选择 PDF。");
+        setImportStatus("已取消导入。缩小页码范围后，可重新选择 PDF。");
         elements["import-progress"].hidden = true;
         elements["pdf-input"].value = "";
         return;
       }
     }
-    const pageNumbers = selectedPages(pageRange, pdf.numPages);
     const batchSize = 4;
     const batchCount = Math.ceil(pageNumbers.length / batchSize);
     let extracted = [];

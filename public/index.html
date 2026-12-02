@@ -25,7 +25,7 @@
           </div>
           <span id="settings-status" class="status-dot">未配置</span>
         </div>
-        <p class="muted">支持 OpenAI 兼容 Chat Completions、OpenAI Responses 和 Anthropic Messages。密钥和提示词保存在本机用户配置目录；密钥不会通过设置接口返回，留空可沿用已保存的密钥。</p>
+        <p class="muted">支持 OpenAI 兼容 Chat Completions、OpenAI Responses 和 Anthropic Messages。密钥和提示词保存在本机 SQLite 数据库；密钥不会通过设置接口返回，留空可沿用已保存的密钥。</p>
         <form id="settings-form" class="settings-grid">
           <label>API 类型
             <select id="api-type">
@@ -116,13 +116,8 @@
             <progress id="daily-progress" max="20" value="0"></progress>
             <div class="daily-goal-controls">
               <label for="daily-goal-input">每日目标</label>
-              <select id="daily-goal-input">
-                <option value="10">10 词</option>
-                <option value="20" selected>20 词</option>
-                <option value="30">30 词</option>
-                <option value="50">50 词</option>
-                <option value="100">100 词</option>
-              </select>
+              <input id="daily-goal-input" type="number" min="1" max="1000" step="1" value="20" inputmode="numeric" aria-label="每日复习目标词数">
+              <span>词</span>
               <button id="save-daily-goal" class="button button-quiet" type="button">保存</button>
             </div>
             <p id="daily-goal-status" class="daily-goal-status" aria-live="polite"></p>

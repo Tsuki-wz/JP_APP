@@ -10,8 +10,5 @@ export function selectedPages(rangeText, pageCount) {
   if (first < 1 || last < first || last > pageCount) {
     throw new Error(`页码范围无效；本 PDF 共 ${pageCount} 页。`);
   }
-  if (last - first + 1 > 20) {
-    throw new Error("每次最多处理 20 页，建议按一课分批导入。");
-  }
   return Array.from({ length: last - first + 1 }, (_, index) => first + index);
 }

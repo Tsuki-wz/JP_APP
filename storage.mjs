@@ -71,6 +71,14 @@ export class VocabularyStore {
     return this.migrateTransaction(words);
   }
 
+  getAppSetting(key) {
+    return this.getMeta.get(key)?.value ?? null;
+  }
+
+  setAppSetting(key, value) {
+    this.setMeta.run(key, value);
+  }
+
   close() {
     this.database.close();
   }

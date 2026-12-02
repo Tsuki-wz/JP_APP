@@ -1,8 +1,7 @@
 import { createServer } from "node:http";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
-import { dirname, extname, join, resolve, sep } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
@@ -124,9 +123,12 @@ async function requestAssistantText(settings, prompt, pages) {
   return responseText(result.choices[0]?.message?.content);
 }
 
-function clientErrorMessage(error) {
+function clientErrorMessage(error, apiType) {
   if ([401, 403, 429].includes(error.status)) {
     return aiErrorMessage(error.status, { error: { message: error.message } });
+  }
+  if (apiType === "responses" && error.status === 400 && /does not support image inputs/i.test(error.message || "")) {
+    return `Responses API 服务端拒绝了该模型的图片输入。请求使用标准 input_image 格式；请确认服务商的 Responses 接口已为此模型启用视觉能力。上游错误：${error.message}`;
   }
   if (error.name === "APIConnectionTimeoutError" || error.name === "TimeoutError") {
     return "AI 请求超时，请减少页数后重试";
@@ -170,19 +172,22 @@ function loadAiSettings(settingsPath) {
   return { ...settings, prompt };
 }
 
-async function persistAiSettings(settingsPath, settings) {
-  await mkdir(dirname(settingsPath), { recursive: true });
-  const temporaryPath = `${settingsPath}.${process.pid}.${randomUUID()}.tmp`;
+function parseStoredAiSettings(value) {
   try {
-    await writeFile(temporaryPath, JSON.stringify(settings, null, 2), { encoding: "utf8", mode: 0o600 });
-    await rename(temporaryPath, settingsPath);
-  } catch (error) {
-    try {
-      await rm(temporaryPath, { force: true });
-    } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], "无法持久化 AI 设置，且临时文件清理失败。");
+    const settings = JSON.parse(value);
+    if (!settings || !apiTypes.has(settings.apiType)
+      || typeof settings.baseUrl !== "string"
+      || typeof settings.model !== "string"
+      || typeof settings.apiKey !== "string") {
+      throw new Error("格式无效");
     }
-    throw new Error(`无法持久化 AI 设置：${error.message}`);
+    const prompt = typeof settings.prompt === "string" && settings.prompt.trim()
+      ? settings.prompt.trim()
+      : DEFAULT_EXTRACTION_PROMPT;
+    if (prompt.length > maxPromptLength) throw new Error("提示词超过长度限制");
+    return { ...settings, prompt };
+  } catch (error) {
+    throw new Error(`SQLite 中的 AI 设置无效：${error.message}`);
   }
 }
 
@@ -409,7 +414,7 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
       sendJson(response, 200, { items: filterVocabularyItems(parsed.items, pages.map((page) => Number(page.page))) });
     } catch (error) {
       sendJson(response, 502, {
-        error: clientErrorMessage(error),
+        error: clientErrorMessage(error, aiSettings.apiType),
       });
     }
     return;
@@ -453,12 +458,18 @@ export function createAppServer({
   settingsPath = defaultSettingsPath(),
   databasePath = defaultVocabularyPath(),
 } = {}) {
-  let aiSettings = loadAiSettings(settingsPath);
   const vocabularyStore = new VocabularyStore(databasePath);
+  const storedAiSettings = vocabularyStore.getAppSetting("ai_settings");
+  let aiSettings = storedAiSettings === null
+    ? loadAiSettings(settingsPath)
+    : parseStoredAiSettings(storedAiSettings);
+  if (storedAiSettings === null && aiSettings) {
+    vocabularyStore.setAppSetting("ai_settings", JSON.stringify(aiSettings));
+  }
   const settingsStore = {
     get: () => aiSettings,
-    set: async (settings) => {
-      await persistAiSettings(settingsPath, settings);
+    set: (settings) => {
+      vocabularyStore.setAppSetting("ai_settings", JSON.stringify(settings));
       aiSettings = settings;
     },
   };
