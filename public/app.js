@@ -3,6 +3,7 @@ import { selectedPages } from "/page-range.mjs";
 import { bookName, wordsForBook } from "/library.mjs";
 import { dueWords, matchesStudyAnswer, nextIntervalDays, scheduleReview } from "/review.mjs";
 import { parseVocabularyCsv } from "/csv.mjs";
+import { matchesQuizAnswer } from "/quiz.mjs";
 import { dailyStudyStats, recordWritingAnswer, vocabularyProgress, weakVocabularyCount, writingAnswerAccuracy } from "/stats.mjs";
 import { mergeLessonMaterials, mergeVocabulary } from "/backup.mjs";
 
@@ -50,6 +51,7 @@ let writingAttempt = null;
 let studyWords = [];
 let studyIndex = 0;
 let studyMode = "lesson";
+let quizState = null;
 let currentPdfTask = 0;
 let importingBook = "";
 
@@ -268,7 +270,7 @@ function renderLibrary() {
     const studySummary = accuracy.attempted
       ? `${accuracy.correct}/${accuracy.attempted} 答对 · 正确率 ${accuracy.percentage}%`
       : "尚无书写答题记录";
-    return `<div class="lesson-row"><button class="lesson-item ${lesson === activeLesson && studyMode !== "materials" ? "active" : ""}" type="button" data-lesson="${escapeHtml(lesson)}"><span class="lesson-item-copy"><strong>${escapeHtml(lesson)}</strong><small>${progress.reviewed}/${progress.total} 已复习 · ${weakCount} 待强化 · ${studySummary}</small></span><span class="lesson-item-percent">${progress.percentage}%</span></button><button class="lesson-content-button ${lesson === activeLesson && studyMode === "materials" ? "active" : ""}" type="button" data-lesson-content="${escapeHtml(lesson)}">资料 ${materials.length}</button>${weakCount ? `<button class="lesson-missed-button" type="button" data-missed-lesson="${escapeHtml(lesson)}">练错词</button>` : ""}</div>`;
+    return `<div class="lesson-row"><button class="lesson-item ${lesson === activeLesson && studyMode !== "materials" && studyMode !== "quiz" ? "active" : ""}" type="button" data-lesson="${escapeHtml(lesson)}"><span class="lesson-item-copy"><strong>${escapeHtml(lesson)}</strong><small>${progress.reviewed}/${progress.total} 已复习 · ${weakCount} 待强化 · ${studySummary}</small></span><span class="lesson-item-percent">${progress.percentage}%</span></button>${lessonWords.some((word) => String(word.meaning || "").trim()) ? `<button class="lesson-quiz-button ${lesson === activeLesson && studyMode === "quiz" ? "active" : ""}" type="button" data-quiz-lesson="${escapeHtml(lesson)}">测验</button>` : ""}<button class="lesson-content-button ${lesson === activeLesson && studyMode === "materials" ? "active" : ""}" type="button" data-lesson-content="${escapeHtml(lesson)}">资料 ${materials.length}</button>${weakCount ? `<button class="lesson-missed-button" type="button" data-missed-lesson="${escapeHtml(lesson)}">练错词</button>` : ""}</div>`;
   }).join("");
   elements["lesson-list"].querySelectorAll("[data-lesson]").forEach((button) => {
     button.addEventListener("click", () => startStudy(button.dataset.lesson));
@@ -278,6 +280,9 @@ function renderLibrary() {
   });
   elements["lesson-list"].querySelectorAll("[data-lesson-content]").forEach((button) => {
     button.addEventListener("click", () => startLessonContent(button.dataset.lessonContent));
+  });
+  elements["lesson-list"].querySelectorAll("[data-quiz-lesson]").forEach((button) => {
+    button.addEventListener("click", () => startLessonQuiz(button.dataset.quizLesson));
   });
 }
 
@@ -299,6 +304,165 @@ function startLessonContent(lesson) {
   writingAttempt = null;
   renderLibrary();
   renderStudy();
+}
+
+function startLessonQuiz(lesson) {
+  const lessonWords = wordsForBook(words, activeBook)
+    .filter((word) => lessonName(word) === lesson && String(word.meaning || "").trim());
+  if (!lessonWords.length) return;
+  activeLesson = lesson;
+  studyMode = "quiz";
+  studyWords = lessonWords;
+  studyIndex = 0;
+  writingAttempt = null;
+  quizState = {
+    lesson,
+    direction: "cn_to_jp",
+    questionIds: [],
+    answers: [],
+    index: 0,
+    started: false,
+    answered: false,
+    completed: false,
+    saveError: false,
+  };
+  renderLibrary();
+  renderStudy();
+}
+
+function beginLessonQuiz() {
+  quizState.direction = document.getElementById("lesson-quiz-direction").value;
+  quizState.questionIds = studyWords.map((word) => word.id);
+  for (let index = quizState.questionIds.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(Math.random() * (index + 1));
+    [quizState.questionIds[index], quizState.questionIds[swapIndex]] =
+      [quizState.questionIds[swapIndex], quizState.questionIds[index]];
+  }
+  quizState.index = 0;
+  quizState.started = true;
+  renderStudy();
+}
+
+async function finishLessonQuiz() {
+  const missedIds = new Set(quizState.answers.filter((answer) => !answer.correct).map((answer) => answer.wordId));
+  if (missedIds.size) {
+    quizState.pendingWords = words.map((word) => missedIds.has(word.id)
+      ? { ...word, needsPractice: true, mistakeCount: (word.mistakeCount || 0) + 1 }
+      : word);
+    if (!await saveWords(quizState.pendingWords)) quizState.saveError = true;
+  }
+  quizState.completed = true;
+  renderStudy();
+}
+
+function retrySaveQuizMistakes() {
+  saveWords(quizState.pendingWords).then((saved) => {
+    if (saved) {
+      quizState.saveError = false;
+      renderStudy();
+    }
+  });
+}
+
+function renderLessonQuiz() {
+  const total = quizState.questionIds.length || studyWords.length;
+  const correctCount = quizState.answers.filter((answer) => answer?.correct).length;
+  const percentage = total ? Math.round((correctCount / total) * 100) : 0;
+  elements["study-title"].textContent = `${quizState.lesson} · 本课测验`;
+
+  if (!quizState.started) {
+    elements["study-counter"].textContent = `${studyWords.length} 个词`;
+    const excludedCount = wordsForBook(words, activeBook)
+      .filter((word) => lessonName(word) === quizState.lesson && !String(word.meaning || "").trim()).length;
+    elements["study-content"].innerHTML = `
+      <div class="quiz-setup">
+        <p>本课共 ${studyWords.length} 个可测词汇。题目会随机排序；每词作答一次，答错的词会加入强化队列，但不会改变复习间隔。</p>
+        ${excludedCount ? `<p class="muted">${excludedCount} 个缺少中文释义的词条暂不参与测验。</p>` : ""}
+        <label>答题方向
+          <select id="lesson-quiz-direction">
+            <option value="cn_to_jp">中文 → 日语</option>
+            <option value="jp_to_cn">日语 → 中文</option>
+          </select>
+        </label>
+        <button class="button button-primary" id="begin-lesson-quiz" type="button">开始测验</button>
+      </div>`;
+    document.getElementById("begin-lesson-quiz").addEventListener("click", beginLessonQuiz);
+    return;
+  }
+
+  if (quizState.completed) {
+    elements["study-counter"].textContent = `${correctCount}/${total} 答对`;
+    const passed = percentage >= 80;
+    const missed = quizState.answers
+      .filter((answer) => !answer.correct)
+      .map((answer) => words.find((word) => word.id === answer.wordId))
+      .filter(Boolean);
+    elements["study-content"].innerHTML = `
+      <div class="quiz-results">
+        <div class="quiz-score ${passed ? "passed" : "needs-review"}">${percentage}%</div>
+        <h3>${passed ? "测验达标" : "继续巩固"}</h3>
+        <p>${correctCount}/${total} 题答对（达标线 80%）。测验结果不改变词条的复习间隔。</p>
+        ${missed.length ? `<section class="quiz-missed"><h4>待强化词汇 · ${missed.length}</h4><ul>${missed.map((word) => `<li>${escapeHtml(word.word)} · ${escapeHtml(word.meaning)}</li>`).join("")}</ul></section>` : `<p class="success-text">本课词汇全部答对。</p>`}
+        ${quizState.saveError ? `<p class="error-text" role="alert">错词尚未保存到强化队列，请检查数据库后重试。</p><button class="button button-soft" id="retry-save-quiz" type="button">重试保存错词</button>` : ""}
+        <div class="card-actions">
+          <button class="button button-primary" id="restart-lesson-quiz" type="button">再测一次</button>
+          <button class="button button-quiet" id="return-to-lesson" type="button">返回本课</button>
+        </div>
+      </div>`;
+    document.getElementById("restart-lesson-quiz").addEventListener("click", () => startLessonQuiz(quizState.lesson));
+    document.getElementById("return-to-lesson").addEventListener("click", () => startStudy(quizState.lesson));
+    document.getElementById("retry-save-quiz")?.addEventListener("click", retrySaveQuizMistakes);
+    return;
+  }
+
+  const wordId = quizState.questionIds[quizState.index];
+  const word = words.find((item) => item.id === wordId);
+  if (!word) {
+    quizState.index += 1;
+    if (quizState.index >= quizState.questionIds.length) finishLessonQuiz();
+    else renderStudy();
+    return;
+  }
+  const prompt = quizState.direction === "cn_to_jp" ? word.meaning : word.word;
+  const answerLabel = quizState.direction === "cn_to_jp" ? "日语答案" : "中文释义";
+  const result = quizState.answers[quizState.index];
+  elements["study-counter"].textContent = `${quizState.index + 1}/${total}`;
+  elements["study-content"].innerHTML = `
+    <div class="flashcard writing-prompt quiz-question">
+      <p class="card-hint">${quizState.direction === "cn_to_jp" ? "根据中文写出日语词条" : "根据日语词条写出中文释义"}</p>
+      <p class="${quizState.direction === "cn_to_jp" ? "meaning" : "word"}">${escapeHtml(prompt)}</p>
+    </div>
+    ${result
+      ? `<p class="writing-feedback ${result.correct ? "success-text" : "error-text"}">${result.correct ? "回答正确。" : `回答错误。正确答案：${escapeHtml(quizState.direction === "cn_to_jp" ? word.word : word.meaning)}`}</p>
+        <div class="card-actions"><button class="button button-primary" id="next-quiz-question" type="button">${quizState.index + 1 === total ? "查看测验结果" : "下一题"}</button></div>`
+      : `<form id="lesson-quiz-answer" class="writing-answer-form">
+          <label>${answerLabel}<input name="answer" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
+          <button class="button button-primary" type="submit">提交答案</button>
+          <p id="lesson-quiz-error" class="edit-message error-text" aria-live="polite"></p>
+        </form>`}`;
+  const form = document.getElementById("lesson-quiz-answer");
+  if (form) {
+    form.querySelector('[name="answer"]').focus();
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const answer = String(new FormData(form).get("answer") || "").trim();
+      if (!answer) {
+        form.querySelector("#lesson-quiz-error").textContent = "请输入答案。";
+        return;
+      }
+      quizState.answers[quizState.index] = {
+        wordId,
+        answer,
+        correct: matchesQuizAnswer(word, answer, quizState.direction),
+      };
+      renderStudy();
+    });
+  }
+  document.getElementById("next-quiz-question")?.addEventListener("click", () => {
+    quizState.index += 1;
+    if (quizState.index >= quizState.questionIds.length) finishLessonQuiz();
+    else renderStudy();
+  });
 }
 
 function startDueStudy() {
@@ -448,10 +612,15 @@ function renderWritingStudy(word) {
 
 function renderStudy() {
   const materialsView = studyMode === "materials";
-  elements["study-mode"].closest("label").hidden = materialsView;
-  elements["study-direction-label"].hidden = materialsView || trainingMode !== "flashcard";
+  const quizView = studyMode === "quiz";
+  elements["study-mode"].closest("label").hidden = materialsView || quizView;
+  elements["study-direction-label"].hidden = materialsView || quizView || trainingMode !== "flashcard";
   if (materialsView) {
     renderLessonContent();
+    return;
+  }
+  if (quizView) {
+    renderLessonQuiz();
     return;
   }
   elements["study-mode"].value = trainingMode;

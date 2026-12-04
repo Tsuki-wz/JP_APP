@@ -15,6 +15,7 @@ import {
   parseJsonContent,
 } from "./server.mjs";
 import { selectedPages } from "./public/page-range.mjs";
+import { matchesQuizAnswer } from "./public/quiz.mjs";
 import { bookName, wordsForBook } from "./public/library.mjs";
 import { dueWords, matchesStudyAnswer, nextIntervalDays, normalizeJapaneseWord, normalizeKana, scheduleReview } from "./public/review.mjs";
 import { parseCsvRows, parseVocabularyCsv } from "./public/csv.mjs";
@@ -360,6 +361,15 @@ test("matches Japanese writing answers across kana scripts and full-width varian
   assert.equal(matchesStudyAnswer("kanji_to_kana", "ねこ", ""), false);
 });
 
+test("checks lesson quiz answers in both directions and accepts listed alternatives", () => {
+  const word = { word: "猫", meaning: "猫，猫咪", acceptedAnswers: ["ねこ"] };
+  assert.equal(matchesQuizAnswer(word, " 猫咪 ", "jp_to_cn"), true);
+  assert.equal(matchesQuizAnswer(word, "狗", "jp_to_cn"), false);
+  assert.equal(matchesQuizAnswer(word, "ねこ", "cn_to_jp"), true);
+  assert.equal(matchesQuizAnswer(word, "ネコ", "cn_to_jp"), true);
+  assert.equal(matchesQuizAnswer(word, "", "cn_to_jp"), false);
+});
+
 test("builds a due review queue across all books and sorts by due time", () => {
   const words = [
     { id: "future", dueAt: 200, book: "B" },
@@ -441,7 +451,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   const upstreamUrl = `http://127.0.0.1:${upstream.address().port}`;
   const initialSettings = await fetch(`${appUrl}/api/settings`);
   assert.equal((await initialSettings.json()).prompt, DEFAULT_EXTRACTION_PROMPT);
-  for (const path of ["/", "/app.js", "/page-range.mjs", "/library.mjs", "/review.mjs", "/csv.mjs", "/stats.mjs", "/backup.mjs", "/vendor/pdf.mjs", "/vendor/pdf.worker.mjs"]) {
+  for (const path of ["/", "/app.js", "/page-range.mjs", "/library.mjs", "/review.mjs", "/quiz.mjs", "/csv.mjs", "/stats.mjs", "/backup.mjs", "/vendor/pdf.mjs", "/vendor/pdf.worker.mjs"]) {
     const response = await fetch(`${appUrl}${path}`);
     assert.equal(response.status, 200, path);
     await response.arrayBuffer();
