@@ -505,7 +505,7 @@ function renderStudy() {
     <div class="flashcard" id="flashcard" role="button" tabindex="0" aria-label="点击显示答案">
       ${source}
       ${question}
-      ${revealed ? `${answer}${word.example ? `<p class="example">${escapeHtml(word.example)}</p>` : ""}${word.mnemonic ? `<p class="mnemonic"><strong>个人助记</strong>${escapeHtml(word.mnemonic)}</p>` : ""}` : `<p class="card-hint">${reverse ? "想好日语单词后点击查看" : "想好后点击卡片，查看读音和释义"}</p>`}
+      ${revealed ? `${answer}${word.example ? `<p class="example">${escapeHtml(word.example)}</p>${word.exampleMeaning ? `<p class="example-meaning">${escapeHtml(word.exampleMeaning)}</p>` : ""}` : ""}${word.mnemonic ? `<p class="mnemonic"><strong>个人助记</strong>${escapeHtml(word.mnemonic)}</p>` : ""}` : `<p class="card-hint">${reverse ? "想好日语单词后点击查看" : "想好后点击卡片，查看读音和释义"}</p>`}
     </div>
     <div class="card-actions">
       ${hasSpeechSynthesis() && (!reverse || revealed) ? `<button class="button button-quiet" id="play-word" type="button">🔊 播放读音</button>` : ""}
@@ -760,6 +760,7 @@ function renderWordEditor(word, isNew = false) {
         <label class="wide">其他可接受答案（每行一个）<textarea name="acceptedAnswers" maxlength="1000" rows="2" placeholder="用于异体写法或同音词答案">${escapeHtml(Array.isArray(word.acceptedAnswers) ? word.acceptedAnswers.join("\n") : "")}</textarea></label>
         <label>词性<input name="partOfSpeech" maxlength="40" value="${escapeHtml(word.partOfSpeech)}"></label>
         <label class="wide">例句<textarea name="example" maxlength="500" rows="2">${escapeHtml(word.example)}</textarea></label>
+        <label class="wide">例句翻译<input name="exampleMeaning" maxlength="500" value="${escapeHtml(word.exampleMeaning)}"></label>
         <label class="wide">个人助记<textarea name="mnemonic" maxlength="1000" rows="3" placeholder="写下联想、拆字或记忆线索">${escapeHtml(word.mnemonic)}</textarea></label>
       </div>
       <p class="edit-message error-text" aria-live="polite"></p>
@@ -773,7 +774,7 @@ function renderWordEditor(word, isNew = false) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const formData = new FormData(form);
-    const updated = Object.fromEntries(["book", "lesson", "word", "reading", "meaning", "partOfSpeech", "example", "mnemonic"]
+    const updated = Object.fromEntries(["book", "lesson", "word", "reading", "meaning", "partOfSpeech", "example", "exampleMeaning", "mnemonic"]
       .map((field) => [field, String(formData.get(field) || "").trim()]));
     updated.acceptedAnswers = [...new Set(String(formData.get("acceptedAnswers") || "")
       .split(/\r?\n/)
@@ -1152,12 +1153,13 @@ elements["backup-input"].addEventListener("change", async (event) => {
 
 function renderReview(items, materials = []) {
   if (items.length === 0 && materials.length === 0) {
-    elements["review-area"].innerHTML = `<p class="muted">没有识别到可用词汇、例句或语法点。请确认所选页面包含明确标注的词汇表、例句或语法讲解区域。</p>`;
+    elements["review-area"].innerHTML = `<p class="muted">没有识别到可用词汇、例句或语法点。请确认所选页面文字清晰，包含日语词汇表、正文、例句或语法讲解。</p>`;
     return;
   }
   const wordRows = items.map((item, index) => `
     <tr data-review-kind="word" data-row="${index}">
       <td><input type="checkbox" data-field="selected" checked aria-label="选择导入"></td>
+      <td>${item.sourceType === "context_vocabulary" ? "正文/例句" : "词汇表"}</td>
       <td><input data-field="book" value="${escapeHtml(item.book || importingBook)}"></td>
       <td><input data-field="lesson" value="${escapeHtml(item.lesson || "未分类")}"></td>
       <td><input data-field="word" value="${escapeHtml(item.word)}"></td>
@@ -1165,6 +1167,7 @@ function renderReview(items, materials = []) {
       <td><input data-field="meaning" value="${escapeHtml(item.meaning)}"></td>
       <td><input data-field="partOfSpeech" value="${escapeHtml(item.partOfSpeech)}"></td>
       <td><input data-field="example" value="${escapeHtml(item.example)}"></td>
+      <td><input data-field="exampleMeaning" value="${escapeHtml(item.exampleMeaning)}"></td>
       <td><input data-field="mnemonic" value="${escapeHtml(item.mnemonic)}"></td>
     </tr>`).join("");
   const exampleRows = materials.filter((item) => item.kind === "example").map((item, index) => `
@@ -1192,7 +1195,7 @@ function renderReview(items, materials = []) {
     ? `<h3 class="review-section-title">${title}</h3><div class="word-table-wrap"><table class="word-table"><thead><tr>${headers.map((header) => `<th>${header}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`
     : "";
   elements["review-area"].innerHTML = `
-    ${section("词汇", ["导入", "书籍", "课程", "日语单词", "假名", "中文释义", "词性", "词条例句", "个人助记"], wordRows)}
+    ${section("词汇", ["导入", "来源", "书籍", "课程", "日语单词", "假名", "中文释义", "词性", "来源句子", "句子翻译", "个人助记"], wordRows)}
     ${section("例句", ["导入", "书籍", "课程", "日语原句", "假名", "中文翻译", "页码"], exampleRows)}
     ${section("语法", ["导入", "书籍", "课程", "语法形式", "中文含义", "接续", "用法说明", "页码"], grammarRows)}
     <div class="review-actions"><button class="button button-primary" id="save-import" type="button">确认并保存导入</button></div>`;
@@ -1200,13 +1203,15 @@ function renderReview(items, materials = []) {
     const imported = [];
     const importedMaterials = [];
     let skippedWords = 0;
+    let enrichedWords = 0;
     let skippedMaterials = 0;
     let incomplete = 0;
-    const wordKeys = new Set(words.map((word) => JSON.stringify([
+    const nextWords = [...words];
+    const wordKeys = new Map(words.map((word, index) => [JSON.stringify([
       bookName(word), lessonName(word),
       String(word.word || "").trim().toLocaleLowerCase(),
       String(word.reading || "").trim(),
-    ])));
+    ]), index]));
     elements["review-area"].querySelectorAll("tr[data-review-kind]").forEach((row) => {
       const get = (field) => row.querySelector(`[data-field="${field}"]`);
       if (!get("selected").checked) return;
@@ -1220,6 +1225,7 @@ function renderReview(items, materials = []) {
           meaning: get("meaning").value.trim(),
           partOfSpeech: get("partOfSpeech").value.trim(),
           example: get("example").value.trim(),
+          exampleMeaning: get("exampleMeaning").value.trim(),
           mnemonic: get("mnemonic").value.trim(),
         };
         if (!item.word) {
@@ -1227,10 +1233,24 @@ function renderReview(items, materials = []) {
           return;
         }
         const key = JSON.stringify([item.book, item.lesson, item.word.toLocaleLowerCase(), item.reading]);
-        if (wordKeys.has(key)) skippedWords += 1;
+        if (wordKeys.has(key)) {
+          skippedWords += 1;
+          const existingIndex = wordKeys.get(key);
+          if ((item.example && !nextWords[existingIndex].example)
+            || (item.exampleMeaning && !nextWords[existingIndex].exampleMeaning)) {
+            nextWords[existingIndex] = {
+              ...nextWords[existingIndex],
+              ...(item.example && !nextWords[existingIndex].example ? { example: item.example } : {}),
+              ...(item.exampleMeaning && !nextWords[existingIndex].exampleMeaning ? { exampleMeaning: item.exampleMeaning } : {}),
+            };
+            enrichedWords += 1;
+          }
+        }
         else {
-          wordKeys.add(key);
-          imported.push({ ...item, id: crypto.randomUUID(), dueAt: Date.now() });
+          const newWord = { ...item, id: crypto.randomUUID(), dueAt: Date.now() };
+          wordKeys.set(key, nextWords.length);
+          nextWords.push(newWord);
+          imported.push(newWord);
         }
         return;
       }
@@ -1275,12 +1295,12 @@ function renderReview(items, materials = []) {
       if (duplicate) skippedMaterials += 1;
       else importedMaterials.push(item);
     });
-    if (imported.length || importedMaterials.length) {
-      const saved = await saveLibrary(words.concat(imported), lessonMaterials.concat(importedMaterials));
+    if (imported.length || enrichedWords || importedMaterials.length) {
+      const saved = await saveLibrary(nextWords, lessonMaterials.concat(importedMaterials));
       if (!saved) return;
       activeBook = imported[0]?.book || importedMaterials[0]?.book || activeBook;
     }
-    setImportStatus(`已加入 ${imported.length} 个新词条和 ${importedMaterials.length} 项课程资料；跳过重复词条 ${skippedWords} 个、课程资料 ${skippedMaterials} 项，忽略不完整项 ${incomplete} 项。`);
+    setImportStatus(`已加入 ${imported.length} 个新词条和 ${importedMaterials.length} 项课程资料；为 ${enrichedWords} 个已有词条补充了例句，跳过重复词条 ${skippedWords} 个、课程资料 ${skippedMaterials} 项，忽略不完整项 ${incomplete} 项。`);
     elements["review-area"].replaceChildren();
     elements["import-progress"].hidden = true;
     if (imported.length) startStudy(lessonName(imported[0]));

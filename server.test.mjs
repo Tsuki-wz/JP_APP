@@ -151,16 +151,24 @@ test("turns common AI authentication and quota errors into actionable messages",
 
 test("keeps only Japanese headwords assigned to a page in the submitted batch", () => {
   assert.deepEqual(filterVocabularyItems([
-    { sourceType: "vocabulary_list", lesson: "第1课", word: "開発", reading: "かいはつ", meaning: "开发", example: "不要导入此例句", page: 12 },
+    { sourceType: "vocabulary_list", lesson: "第1课", word: "開発", reading: "かいはつ", meaning: "开发", page: 12 },
+    { sourceType: "context_vocabulary", lesson: "第1课", word: "勉強する", reading: "べんきょうする", meaning: "学习", partOfSpeech: "动词", example: "毎日、日本語を勉強します。", exampleMeaning: "每天学习日语。", page: 12 },
     { sourceType: "vocabulary_list", word: "ソフトウェア エンジニア", page: 12 },
     { sourceType: "vocabulary_list", word: "これは本文の文章です。", page: 12 },
     { sourceType: "vocabulary_list", word: "猫", page: 13 },
     { word: "犬", page: 12 },
     null,
-  ], [12]), [{
-    lesson: "第1课", word: "開発", reading: "かいはつ", meaning: "开发",
-    partOfSpeech: "", example: "", page: 12,
-  }]);
+  ], [12]), [
+    {
+      sourceType: "vocabulary_list", lesson: "第1课", word: "開発", reading: "かいはつ", meaning: "开发",
+      partOfSpeech: "", example: "", exampleMeaning: "", page: 12,
+    },
+    {
+      sourceType: "context_vocabulary", lesson: "第1课", word: "勉強する", reading: "べんきょうする", meaning: "学习",
+      partOfSpeech: "动词", example: "毎日、日本語を勉強します。",
+      exampleMeaning: "每天学习日语。", page: 12,
+    },
+  ]);
 });
 
 test("keeps lesson examples and grammar points in their own verified categories", () => {
@@ -365,7 +373,10 @@ test("builds a due review queue across all books and sorts by due time", () => {
 
 test("serves the app and supports Chat Completions, Responses, and Anthropic Messages SDKs", async (t) => {
   const assistantJson = JSON.stringify({
-    items: [{ sourceType: "vocabulary_list", lesson: "第1课", word: "猫", reading: "ねこ", meaning: "猫", page: 12 }],
+    items: [
+      { sourceType: "vocabulary_list", lesson: "第1课", word: "猫", reading: "ねこ", meaning: "猫", page: 12 },
+      { sourceType: "context_vocabulary", lesson: "第1课", word: "勉強する", reading: "べんきょうする", meaning: "学习", example: "毎日、日本語を勉強します。", exampleMeaning: "每天学习日语。", page: 12 },
+    ],
     examples: [{ sourceType: "example_sentence", lesson: "第1课", japanese: "これは本です。", meaning: "这是书。", page: 12 }],
     grammar: [{ sourceType: "grammar_point", lesson: "第1课", pattern: "〜は〜です", meaning: "表示判断", page: 12 }],
   });
@@ -458,8 +469,12 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     assert.equal(parsed.status, 200, type);
     assert.deepEqual(await parsed.json(), {
       items: [{
-        lesson: "第1课", word: "猫", reading: "ねこ", meaning: "猫",
-        partOfSpeech: "", example: "", page: 12,
+        sourceType: "vocabulary_list", lesson: "第1课", word: "猫", reading: "ねこ", meaning: "猫",
+        partOfSpeech: "", example: "", exampleMeaning: "", page: 12,
+      }, {
+        sourceType: "context_vocabulary", lesson: "第1课", word: "勉強する", reading: "べんきょうする", meaning: "学习",
+        partOfSpeech: "", example: "毎日、日本語を勉強します。",
+        exampleMeaning: "每天学习日语。", page: 12,
       }],
       examples: [{
         kind: "example", lesson: "第1课", japanese: "これは本です。", reading: "", meaning: "这是书。", page: 12,
@@ -472,9 +487,10 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     assert.equal(received.at(-1).url, path);
     const requestBody = received.at(-1).body;
     const prompt = type === "responses" ? requestBody.input[0].content[0].text : requestBody.messages[0].content[0].text;
-    assert.match(prompt, /词汇表或单词清单/);
+    assert.match(prompt, /context_vocabulary/);
     assert.match(prompt, /example_sentence/);
     assert.match(prompt, /grammar_point/);
+    assert.match(prompt, /正文、对话、阅读文章/);
     if (type === "chat_completions") {
       assert.equal(received.at(-1).headers.authorization, "Bearer test-key");
       assert.equal(requestBody.messages[0].content.some((part) => part.type === "image_url" && part.image_url.url === "data:image/jpeg;base64,Zm9v"), true);
