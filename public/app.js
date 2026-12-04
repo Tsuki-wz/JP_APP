@@ -4,7 +4,7 @@ import { bookName, wordsForBook } from "/library.mjs";
 import { dueWords, matchesStudyAnswer, nextIntervalDays, scheduleReview } from "/review.mjs";
 import { parseVocabularyCsv } from "/csv.mjs";
 import { dailyStudyStats, recordWritingAnswer, vocabularyProgress, weakVocabularyCount, writingAnswerAccuracy } from "/stats.mjs";
-import { mergeVocabulary } from "/backup.mjs";
+import { mergeLessonMaterials, mergeVocabulary } from "/backup.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.mjs";
 
@@ -34,12 +34,14 @@ const apiTypePresets = {
 };
 
 let words = [];
+let lessonMaterials = [];
 let dailyGoal = loadDailyGoal();
 const studyPreferences = loadStudyPreferences();
 let ttsPreferences = loadTtsPreferences();
 let legacyBackup = null;
 let databaseReady = false;
 let savingWords = false;
+let savingLibrary = false;
 let activeBook = "";
 let activeLesson = "";
 let studyDirection = studyPreferences.direction;
@@ -50,6 +52,14 @@ let studyIndex = 0;
 let studyMode = "lesson";
 let currentPdfTask = 0;
 let importingBook = "";
+
+function materialLessonName(material) {
+  return String(material.lesson || "未分类").trim() || "未分类";
+}
+
+function materialsForLesson(book, lesson) {
+  return lessonMaterials.filter((material) => bookName(material) === book && materialLessonName(material) === lesson);
+}
 
 function loadDailyGoal() {
   try {
@@ -131,10 +141,38 @@ async function saveWords(nextWords) {
   }
 }
 
+async function saveLibrary(nextWords, nextMaterials) {
+  if (!databaseReady || savingLibrary) {
+    elements["storage-status"].textContent = databaseReady
+      ? "正在保存课程资料，请稍后重试。"
+      : "数据库尚未连接，课程资料未保存。";
+    elements["storage-status"].classList.add("error-text");
+    return false;
+  }
+  savingLibrary = true;
+  try {
+    await api("/api/library", { words: nextWords, lessonMaterials: nextMaterials }, "PUT");
+    words = nextWords;
+    lessonMaterials = nextMaterials;
+    renderLibrary();
+    elements["storage-status"].textContent = "词库与课程资料已保存在本机 SQLite 数据库。";
+    elements["storage-status"].classList.remove("error-text");
+    return true;
+  } catch (error) {
+    elements["storage-status"].textContent = `课程资料保存失败，原有数据未被覆盖：${error.message}`;
+    elements["storage-status"].classList.add("error-text");
+    return false;
+  } finally {
+    savingLibrary = false;
+  }
+}
+
 async function initializeWords() {
   try {
     const stored = await api("/api/words");
     words = stored.words;
+    const storedMaterials = await api("/api/lesson-materials");
+    lessonMaterials = storedMaterials.lessonMaterials;
     let legacyWords = null;
     let legacyInvalid = false;
     try {
@@ -191,13 +229,17 @@ function lessonName(word) {
 }
 
 function renderLibrary() {
-  const books = [...new Set(words.map(bookName))].sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));
+  const books = [...new Set([...words, ...lessonMaterials].map(bookName))].sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));
   if (!books.includes(activeBook)) activeBook = books[0] || "";
   elements["book-select"].innerHTML = books.map((book) => `<option value="${escapeHtml(book)}">${escapeHtml(book)}</option>`).join("");
   elements["book-select"].value = activeBook;
   elements["book-select-label"].hidden = books.length === 0;
   const bookWords = wordsForBook(words, activeBook);
-  const lessons = [...new Set(bookWords.map(lessonName))].sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));
+  const bookMaterials = lessonMaterials.filter((material) => bookName(material) === activeBook);
+  const lessons = [...new Set([
+    ...bookWords.map(lessonName),
+    ...bookMaterials.map(materialLessonName),
+  ])].sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));
   const now = Date.now();
   const due = bookWords.filter((word) => !word.dueAt || word.dueAt <= now).length;
   const allDue = dueWords(words, now).length;
@@ -216,22 +258,26 @@ function renderLibrary() {
   elements["daily-progress"].max = dailyGoal;
   elements["daily-progress"].value = Math.min(reviewedToday, dailyGoal);
   elements["empty-library"].hidden = lessons.length > 0;
-  elements["clear-library"].hidden = words.length === 0;
+  elements["clear-library"].hidden = words.length === 0 && lessonMaterials.length === 0;
   elements["lesson-list"].innerHTML = lessons.map((lesson) => {
     const lessonWords = bookWords.filter((word) => lessonName(word) === lesson);
     const progress = vocabularyProgress(lessonWords);
     const accuracy = writingAnswerAccuracy(lessonWords);
     const weakCount = weakVocabularyCount(lessonWords);
+    const materials = materialsForLesson(activeBook, lesson);
     const studySummary = accuracy.attempted
       ? `${accuracy.correct}/${accuracy.attempted} 答对 · 正确率 ${accuracy.percentage}%`
       : "尚无书写答题记录";
-    return `<div class="lesson-row"><button class="lesson-item ${lesson === activeLesson ? "active" : ""}" type="button" data-lesson="${escapeHtml(lesson)}"><span class="lesson-item-copy"><strong>${escapeHtml(lesson)}</strong><small>${progress.reviewed}/${progress.total} 已复习 · ${weakCount} 待强化 · ${studySummary}</small></span><span class="lesson-item-percent">${progress.percentage}%</span></button>${weakCount ? `<button class="lesson-missed-button" type="button" data-missed-lesson="${escapeHtml(lesson)}">练错词</button>` : ""}</div>`;
+    return `<div class="lesson-row"><button class="lesson-item ${lesson === activeLesson && studyMode !== "materials" ? "active" : ""}" type="button" data-lesson="${escapeHtml(lesson)}"><span class="lesson-item-copy"><strong>${escapeHtml(lesson)}</strong><small>${progress.reviewed}/${progress.total} 已复习 · ${weakCount} 待强化 · ${studySummary}</small></span><span class="lesson-item-percent">${progress.percentage}%</span></button><button class="lesson-content-button ${lesson === activeLesson && studyMode === "materials" ? "active" : ""}" type="button" data-lesson-content="${escapeHtml(lesson)}">资料 ${materials.length}</button>${weakCount ? `<button class="lesson-missed-button" type="button" data-missed-lesson="${escapeHtml(lesson)}">练错词</button>` : ""}</div>`;
   }).join("");
   elements["lesson-list"].querySelectorAll("[data-lesson]").forEach((button) => {
     button.addEventListener("click", () => startStudy(button.dataset.lesson));
   });
   elements["lesson-list"].querySelectorAll("[data-missed-lesson]").forEach((button) => {
     button.addEventListener("click", () => startLessonMissedStudy(button.dataset.missedLesson));
+  });
+  elements["lesson-list"].querySelectorAll("[data-lesson-content]").forEach((button) => {
+    button.addEventListener("click", () => startLessonContent(button.dataset.lessonContent));
   });
 }
 
@@ -241,6 +287,16 @@ function startStudy(lesson) {
   writingAttempt = null;
   studyWords = wordsForBook(words, activeBook).filter((word) => lessonName(word) === lesson);
   studyIndex = 0;
+  renderLibrary();
+  renderStudy();
+}
+
+function startLessonContent(lesson) {
+  activeLesson = lesson;
+  studyMode = "materials";
+  studyWords = [];
+  studyIndex = 0;
+  writingAttempt = null;
   renderLibrary();
   renderStudy();
 }
@@ -391,6 +447,13 @@ function renderWritingStudy(word) {
 }
 
 function renderStudy() {
+  const materialsView = studyMode === "materials";
+  elements["study-mode"].closest("label").hidden = materialsView;
+  elements["study-direction-label"].hidden = materialsView || trainingMode !== "flashcard";
+  if (materialsView) {
+    renderLessonContent();
+    return;
+  }
   elements["study-mode"].value = trainingMode;
   elements["study-direction-label"].hidden = trainingMode !== "flashcard";
   if (!activeLesson || studyWords.length === 0) {
@@ -471,6 +534,132 @@ function renderStudy() {
     document.getElementById("mark-easy").addEventListener("click", () => rateWord(word, "easy"));
   }
   document.getElementById("delete-word").addEventListener("click", () => deleteWord(word));
+}
+
+function renderLessonContent() {
+  const materials = materialsForLesson(activeBook, activeLesson);
+  elements["study-title"].textContent = `${activeLesson} · 语法与例句`;
+  elements["study-counter"].textContent = `${materials.length} 项`;
+  const cards = materials.map((material) => material.kind === "example"
+    ? `<article class="lesson-material-card">
+        <div class="lesson-material-heading"><span class="material-kind">例句</span>${material.page ? `<span class="material-page">第 ${material.page} 页</span>` : ""}</div>
+        <p class="material-japanese" lang="ja">${escapeHtml(material.japanese)}</p>
+        ${material.reading ? `<p class="material-reading">${escapeHtml(material.reading)}</p>` : ""}
+        <p class="material-meaning">${escapeHtml(material.meaning)}</p>
+        <div class="material-actions"><button class="button button-quiet" data-edit-material="${escapeHtml(material.id)}" type="button">编辑</button><button class="button button-delete" data-delete-material="${escapeHtml(material.id)}" type="button">删除</button></div>
+      </article>`
+    : `<article class="lesson-material-card">
+        <div class="lesson-material-heading"><span class="material-kind">语法</span>${material.page ? `<span class="material-page">第 ${material.page} 页</span>` : ""}</div>
+        <h3 class="material-pattern">${escapeHtml(material.pattern)}</h3>
+        <p class="material-meaning">${escapeHtml(material.meaning)}</p>
+        ${material.formation ? `<p><strong>接续：</strong>${escapeHtml(material.formation)}</p>` : ""}
+        ${material.explanation ? `<p class="material-explanation">${escapeHtml(material.explanation)}</p>` : ""}
+        <div class="material-actions"><button class="button button-quiet" data-edit-material="${escapeHtml(material.id)}" type="button">编辑</button><button class="button button-delete" data-delete-material="${escapeHtml(material.id)}" type="button">删除</button></div>
+      </article>`).join("");
+  elements["study-content"].innerHTML = `
+    <div class="lesson-material-toolbar"><p class="muted">${escapeHtml(activeBook)} · ${escapeHtml(activeLesson)}</p><button class="button button-primary" id="add-lesson-material" type="button">＋ 添加例句或语法</button></div>
+    ${cards ? `<div class="lesson-material-list">${cards}</div>` : `<div class="welcome-state"><div class="book-mark">文</div><p>本课还没有例句或语法点。可以继续导入 PDF，或手动添加资料。</p></div>`}`;
+  document.getElementById("add-lesson-material").addEventListener("click", () => renderLessonMaterialEditor());
+  elements["study-content"].querySelectorAll("[data-edit-material]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const material = lessonMaterials.find((item) => item.id === button.dataset.editMaterial);
+      if (material) renderLessonMaterialEditor(material);
+    });
+  });
+  elements["study-content"].querySelectorAll("[data-delete-material]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const material = lessonMaterials.find((item) => item.id === button.dataset.deleteMaterial);
+      if (material) deleteLessonMaterial(material);
+    });
+  });
+}
+
+function renderLessonMaterialEditor(material = null) {
+  const example = material?.kind === "example";
+  elements["study-title"].textContent = material ? "编辑课程资料" : "添加课程资料";
+  elements["study-counter"].textContent = "";
+  elements["study-content"].innerHTML = `
+    <form id="lesson-material-form" class="word-edit-form">
+      <div class="word-edit-grid">
+        <label>资料类型<select name="kind"><option value="example" ${example || !material ? "selected" : ""}>例句</option><option value="grammar" ${material?.kind === "grammar" ? "selected" : ""}>语法</option></select></label>
+        <label class="wide">所属书籍<input name="book" maxlength="100" value="${escapeHtml(material?.book || activeBook)}" required></label>
+        <label class="wide">课程 / 分类<input name="lesson" maxlength="40" value="${escapeHtml(material?.lesson || activeLesson)}" required></label>
+        <div id="example-material-fields" class="wide word-edit-grid" ${material?.kind === "grammar" ? "hidden" : ""}>
+          <label class="wide">日语例句<textarea name="japanese" maxlength="500" rows="2">${escapeHtml(material?.kind === "example" ? material.japanese : "")}</textarea></label>
+          <label>假名读音<input name="reading" maxlength="200" value="${escapeHtml(material?.kind === "example" ? material.reading : "")}"></label>
+          <label>中文翻译<input name="exampleMeaning" maxlength="500" value="${escapeHtml(material?.kind === "example" ? material.meaning : "")}"></label>
+        </div>
+        <div id="grammar-material-fields" class="wide word-edit-grid" ${material?.kind === "grammar" ? "" : "hidden"}>
+          <label class="wide">语法形式 / 句型<input name="pattern" maxlength="120" value="${escapeHtml(material?.kind === "grammar" ? material.pattern : "")}"></label>
+          <label class="wide">中文含义<input name="grammarMeaning" maxlength="500" value="${escapeHtml(material?.kind === "grammar" ? material.meaning : "")}"></label>
+          <label class="wide">接续方式<input name="formation" maxlength="300" value="${escapeHtml(material?.kind === "grammar" ? material.formation : "")}"></label>
+          <label class="wide">用法说明<textarea name="explanation" maxlength="1500" rows="3">${escapeHtml(material?.kind === "grammar" ? material.explanation : "")}</textarea></label>
+        </div>
+      </div>
+      <p class="edit-message error-text" aria-live="polite"></p>
+      <div class="card-actions"><button class="button button-primary" type="submit">保存资料</button><button class="button button-quiet" id="cancel-material-edit" type="button">取消</button></div>
+    </form>`;
+  const form = document.getElementById("lesson-material-form");
+  const toggleFields = () => {
+    const isExample = form.elements.kind.value === "example";
+    document.getElementById("example-material-fields").hidden = !isExample;
+    document.getElementById("grammar-material-fields").hidden = isExample;
+  };
+  form.elements.kind.addEventListener("change", toggleFields);
+  document.getElementById("cancel-material-edit").addEventListener("click", () => startLessonContent(activeLesson));
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const kind = String(data.get("kind"));
+    const base = {
+      id: material?.id || crypto.randomUUID(),
+      book: String(data.get("book") || "").trim(),
+      lesson: String(data.get("lesson") || "").trim(),
+      kind,
+      page: material?.page || null,
+    };
+    const updated = kind === "example"
+      ? {
+        ...base,
+        japanese: String(data.get("japanese") || "").trim(),
+        reading: String(data.get("reading") || "").trim(),
+        meaning: String(data.get("exampleMeaning") || "").trim(),
+      }
+      : {
+        ...base,
+        pattern: String(data.get("pattern") || "").trim(),
+        meaning: String(data.get("grammarMeaning") || "").trim(),
+        formation: String(data.get("formation") || "").trim(),
+        explanation: String(data.get("explanation") || "").trim(),
+      };
+    if (!updated.book || !updated.lesson || (kind === "example" && (!updated.japanese || !updated.meaning))
+      || (kind === "grammar" && (!updated.pattern || !updated.meaning))) {
+      form.querySelector(".edit-message").textContent = kind === "example"
+        ? "请填写书籍、课程、日语例句和中文翻译。"
+        : "请填写书籍、课程、语法形式和中文含义。";
+      return;
+    }
+    const nextMaterials = material
+      ? lessonMaterials.map((item) => item.id === material.id ? updated : item)
+      : [...lessonMaterials, updated];
+    const previousBook = activeBook;
+    activeBook = updated.book;
+    const saved = await saveLibrary(words, nextMaterials);
+    if (!saved) {
+      activeBook = previousBook;
+      renderLibrary();
+      form.querySelector(".edit-message").textContent = "保存失败，请检查数据库连接后重试。";
+      return;
+    }
+    startLessonContent(updated.lesson);
+  });
+}
+
+async function deleteLessonMaterial(material) {
+  const label = material.kind === "example" ? material.japanese : material.pattern;
+  if (!window.confirm(`确定删除“${label}”？此操作无法撤销。`)) return;
+  const saved = await saveLibrary(words, lessonMaterials.filter((item) => item.id !== material.id));
+  if (saved) startLessonContent(activeLesson);
 }
 
 async function deleteWord(word) {
@@ -555,7 +744,7 @@ function initializeTtsControls() {
 }
 
 function renderWordEditor(word, isNew = false) {
-  const bookOptions = [...new Set(words.map(bookName))]
+  const bookOptions = [...new Set([...words, ...lessonMaterials].map(bookName))]
     .sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }))
     .map((book) => `<option value="${escapeHtml(book)}"></option>`)
     .join("");
@@ -628,7 +817,7 @@ function renderWordEditor(word, isNew = false) {
 }
 
 elements["add-word"].addEventListener("click", () => {
-  const lesson = studyMode === "lesson" && activeLesson ? activeLesson : "未分类";
+  const lesson = activeLesson || "未分类";
   renderWordEditor({
     id: crypto.randomUUID(),
     book: activeBook || "我的词库",
@@ -707,9 +896,9 @@ async function rateWord(word, rating) {
 }
 
 async function clearLibrary() {
-  if (words.length === 0) return;
-  if (!window.confirm(`确定删除所有书籍中的全部 ${words.length} 个词条？此操作无法撤销。`)) return;
-  const saved = await saveWords([]);
+  if (words.length === 0 && lessonMaterials.length === 0) return;
+  if (!window.confirm(`确定删除所有书籍中的全部 ${words.length} 个词条和 ${lessonMaterials.length} 项课程资料？此操作无法撤销。`)) return;
+  const saved = await saveLibrary([], []);
   if (!saved) return;
   activeBook = "";
   activeLesson = "";
@@ -844,7 +1033,7 @@ elements["pdf-input"].addEventListener("change", async (event) => {
     }
     const batchSize = 4;
     const batchCount = Math.ceil(pageNumbers.length / batchSize);
-    let extracted = [];
+    const extracted = { items: [], examples: [], grammar: [] };
     for (let index = 0; index < batchCount; index += 1) {
       if (taskId !== currentPdfTask) return;
       const pageBatch = [];
@@ -876,14 +1065,19 @@ elements["pdf-input"].addEventListener("change", async (event) => {
       if (taskId !== currentPdfTask) return;
       const progress = 35 + Math.round(((index + 1) / batchCount) * 60);
       elements["import-progress-bar"].style.width = `${progress}%`;
-      setImportStatus(`视觉 AI 正在识别页面并提取词汇… 第 ${index + 1}/${batchCount} 批`);
+      setImportStatus(`视觉 AI 正在识别词汇、例句和语法… 第 ${index + 1}/${batchCount} 批`);
       const result = await api("/api/parse", { pages: pageBatch });
-      extracted = extracted.concat(result.items);
+      extracted.items.push(...result.items);
+      extracted.examples.push(...(result.examples || []));
+      extracted.grammar.push(...(result.grammar || []));
     }
     if (taskId !== currentPdfTask) return;
     elements["import-progress-bar"].style.width = "100%";
-    renderReview(extracted.map((item) => ({ ...item, book: importingBook })));
-    setImportStatus(`提取完成，共 ${extracted.length} 个候选词条。请核对后勾选导入。`);
+    renderReview(extracted.items.map((item) => ({ ...item, book: importingBook })), [
+      ...extracted.examples.map((item) => ({ ...item, book: importingBook })),
+      ...extracted.grammar.map((item) => ({ ...item, book: importingBook })),
+    ]);
+    setImportStatus(`提取完成：${extracted.items.length} 个词条、${extracted.examples.length} 个例句、${extracted.grammar.length} 个语法点。请核对后选择导入。`);
   } catch (error) {
     setImportStatus(error.message, true);
     elements["import-progress"].hidden = true;
@@ -925,37 +1119,44 @@ elements["backup-input"].addEventListener("change", async (event) => {
   try {
     if (file.size > 20_000_000) throw new Error("备份文件过大，请先压缩或拆分。");
     const backup = JSON.parse(await file.text());
-    const merged = mergeVocabulary(words, backup?.words);
+    if (!backup || typeof backup !== "object" || Array.isArray(backup)
+      || (!Array.isArray(backup.words) && !Array.isArray(backup.lessonMaterials))
+      || (backup.words !== undefined && !Array.isArray(backup.words))
+      || (backup.lessonMaterials !== undefined && !Array.isArray(backup.lessonMaterials))) {
+      throw new Error("备份文件中没有有效的词条或课程资料列表。");
+    }
+    const merged = mergeVocabulary(words, backup?.words ?? []);
+    const mergedMaterials = mergeLessonMaterials(lessonMaterials, backup?.lessonMaterials ?? []);
     if (taskId !== currentPdfTask) return;
-    if (merged.added === 0) {
-      setImportStatus(`没有新增词条；${merged.skipped} 个词条与当前词库重复。`);
+    if (merged.added === 0 && mergedMaterials.added === 0) {
+      setImportStatus(`没有新增内容；跳过重复词条 ${merged.skipped} 个、课程资料 ${mergedMaterials.skipped} 项。`);
       return;
     }
     const accepted = window.confirm(
-      `备份中有 ${backup.words.length} 个词条，将新增 ${merged.added} 个，跳过重复 ${merged.skipped} 个。合并不会删除当前词库。继续吗？`,
+      `备份将新增 ${merged.added} 个词条和 ${mergedMaterials.added} 项课程资料，跳过重复词条 ${merged.skipped} 个、课程资料 ${mergedMaterials.skipped} 项。合并不会删除当前词库。继续吗？`,
     );
     if (!accepted || taskId !== currentPdfTask) {
       setImportStatus("已取消备份导入。");
       return;
     }
-    const saved = await saveWords(merged.words);
+    const saved = await saveLibrary(merged.words, mergedMaterials.lessonMaterials);
     if (!saved) {
       setImportStatus("备份合并未保存，请检查数据库状态后重试。", true);
       return;
     }
-    setImportStatus(`备份合并完成：新增 ${merged.added} 个，跳过重复 ${merged.skipped} 个。`);
+    setImportStatus(`备份合并完成：新增 ${merged.added} 个词条、${mergedMaterials.added} 项课程资料。`);
   } catch (error) {
     setImportStatus(error.message, true);
   }
 });
 
-function renderReview(items) {
-  if (items.length === 0) {
-    elements["review-area"].innerHTML = `<p class="muted">没有识别到可用词汇。请确认所选页面包含清晰的词汇表或单词清单；正文、对话和练习页不会提取。</p>`;
+function renderReview(items, materials = []) {
+  if (items.length === 0 && materials.length === 0) {
+    elements["review-area"].innerHTML = `<p class="muted">没有识别到可用词汇、例句或语法点。请确认所选页面包含明确标注的词汇表、例句或语法讲解区域。</p>`;
     return;
   }
-  const rows = items.map((item, index) => `
-    <tr data-row="${index}">
+  const wordRows = items.map((item, index) => `
+    <tr data-review-kind="word" data-row="${index}">
       <td><input type="checkbox" data-field="selected" checked aria-label="选择导入"></td>
       <td><input data-field="book" value="${escapeHtml(item.book || importingBook)}"></td>
       <td><input data-field="lesson" value="${escapeHtml(item.lesson || "未分类")}"></td>
@@ -966,48 +1167,129 @@ function renderReview(items) {
       <td><input data-field="example" value="${escapeHtml(item.example)}"></td>
       <td><input data-field="mnemonic" value="${escapeHtml(item.mnemonic)}"></td>
     </tr>`).join("");
+  const exampleRows = materials.filter((item) => item.kind === "example").map((item, index) => `
+    <tr data-review-kind="example" data-row="${index}" data-page="${item.page || ""}">
+      <td><input type="checkbox" data-field="selected" checked aria-label="选择导入"></td>
+      <td><input data-field="book" value="${escapeHtml(item.book || importingBook)}"></td>
+      <td><input data-field="lesson" value="${escapeHtml(item.lesson || "未分类")}"></td>
+      <td><textarea data-field="japanese" rows="2">${escapeHtml(item.japanese)}</textarea></td>
+      <td><input data-field="reading" value="${escapeHtml(item.reading)}"></td>
+      <td><input data-field="meaning" value="${escapeHtml(item.meaning)}"></td>
+      <td>${item.page ? `第 ${item.page} 页` : ""}</td>
+    </tr>`).join("");
+  const grammarRows = materials.filter((item) => item.kind === "grammar").map((item, index) => `
+    <tr data-review-kind="grammar" data-row="${index}" data-page="${item.page || ""}">
+      <td><input type="checkbox" data-field="selected" checked aria-label="选择导入"></td>
+      <td><input data-field="book" value="${escapeHtml(item.book || importingBook)}"></td>
+      <td><input data-field="lesson" value="${escapeHtml(item.lesson || "未分类")}"></td>
+      <td><input data-field="pattern" value="${escapeHtml(item.pattern)}"></td>
+      <td><input data-field="meaning" value="${escapeHtml(item.meaning)}"></td>
+      <td><input data-field="formation" value="${escapeHtml(item.formation)}"></td>
+      <td><textarea data-field="explanation" rows="2">${escapeHtml(item.explanation)}</textarea></td>
+      <td>${item.page ? `第 ${item.page} 页` : ""}</td>
+    </tr>`).join("");
+  const section = (title, headers, rows) => rows
+    ? `<h3 class="review-section-title">${title}</h3><div class="word-table-wrap"><table class="word-table"><thead><tr>${headers.map((header) => `<th>${header}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`
+    : "";
   elements["review-area"].innerHTML = `
-    <div class="word-table-wrap"><table class="word-table">
-      <thead><tr><th>导入</th><th>书籍</th><th>课程</th><th>日语单词</th><th>假名</th><th>中文释义</th><th>词性</th><th>例句</th><th>个人助记</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table></div>
-    <div class="review-actions"><button class="button button-primary" id="save-import" type="button">加入词库</button></div>`;
+    ${section("词汇", ["导入", "书籍", "课程", "日语单词", "假名", "中文释义", "词性", "词条例句", "个人助记"], wordRows)}
+    ${section("例句", ["导入", "书籍", "课程", "日语原句", "假名", "中文翻译", "页码"], exampleRows)}
+    ${section("语法", ["导入", "书籍", "课程", "语法形式", "中文含义", "接续", "用法说明", "页码"], grammarRows)}
+    <div class="review-actions"><button class="button button-primary" id="save-import" type="button">确认并保存导入</button></div>`;
   document.getElementById("save-import").addEventListener("click", async () => {
     const imported = [];
-    elements["review-area"].querySelectorAll("tbody tr").forEach((row) => {
+    const importedMaterials = [];
+    let skippedWords = 0;
+    let skippedMaterials = 0;
+    let incomplete = 0;
+    const wordKeys = new Set(words.map((word) => JSON.stringify([
+      bookName(word), lessonName(word),
+      String(word.word || "").trim().toLocaleLowerCase(),
+      String(word.reading || "").trim(),
+    ])));
+    elements["review-area"].querySelectorAll("tr[data-review-kind]").forEach((row) => {
       const get = (field) => row.querySelector(`[data-field="${field}"]`);
       if (!get("selected").checked) return;
+      const kind = row.dataset.reviewKind;
+      if (kind === "word") {
+        const item = {
+          book: get("book").value.trim() || importingBook || "未分类书籍",
+          lesson: get("lesson").value.trim() || "未分类",
+          word: get("word").value.trim(),
+          reading: get("reading").value.trim(),
+          meaning: get("meaning").value.trim(),
+          partOfSpeech: get("partOfSpeech").value.trim(),
+          example: get("example").value.trim(),
+          mnemonic: get("mnemonic").value.trim(),
+        };
+        if (!item.word) {
+          incomplete += 1;
+          return;
+        }
+        const key = JSON.stringify([item.book, item.lesson, item.word.toLocaleLowerCase(), item.reading]);
+        if (wordKeys.has(key)) skippedWords += 1;
+        else {
+          wordKeys.add(key);
+          imported.push({ ...item, id: crypto.randomUUID(), dueAt: Date.now() });
+        }
+        return;
+      }
+
       const item = {
+        id: crypto.randomUUID(),
         book: get("book").value.trim() || importingBook || "未分类书籍",
         lesson: get("lesson").value.trim() || "未分类",
-        word: get("word").value.trim(),
-        reading: get("reading").value.trim(),
-        meaning: get("meaning").value.trim(),
-        partOfSpeech: get("partOfSpeech").value.trim(),
-        example: get("example").value.trim(),
-        mnemonic: get("mnemonic").value.trim(),
+        kind,
+        page: Number(row.dataset.page) || null,
       };
-      if (!item.word) return;
-      const duplicate = words.some((word) => bookName(word) === item.book
-        && lessonName(word) === item.lesson
-        && String(word.word || "").trim().toLocaleLowerCase() === item.word.toLocaleLowerCase()
-        && String(word.reading || "").trim() === item.reading);
-      if (!duplicate) imported.push({ ...item, id: crypto.randomUUID(), dueAt: Date.now() });
+      if (kind === "example") {
+        Object.assign(item, {
+          japanese: get("japanese").value.trim(),
+          reading: get("reading").value.trim(),
+          meaning: get("meaning").value.trim(),
+        });
+        const invalid = !item.japanese || !item.meaning;
+        if (invalid) {
+          incomplete += 1;
+          return;
+        }
+      } else {
+        Object.assign(item, {
+          pattern: get("pattern").value.trim(),
+          meaning: get("meaning").value.trim(),
+          formation: get("formation").value.trim(),
+          explanation: get("explanation").value.trim(),
+        });
+        if (!item.pattern || !item.meaning) {
+          incomplete += 1;
+          return;
+        }
+      }
+      const content = kind === "example" ? item.japanese : item.pattern;
+      const duplicate = [...lessonMaterials, ...importedMaterials].some((existing) =>
+        existing.kind === kind
+        && bookName(existing) === item.book
+        && materialLessonName(existing) === item.lesson
+        && String(kind === "example" ? existing.japanese : existing.pattern).trim().toLocaleLowerCase() === content.toLocaleLowerCase()
+        && String(existing.meaning || "").trim() === item.meaning);
+      if (duplicate) skippedMaterials += 1;
+      else importedMaterials.push(item);
     });
-    if (imported.length) {
-      const saved = await saveWords(words.concat(imported));
+    if (imported.length || importedMaterials.length) {
+      const saved = await saveLibrary(words.concat(imported), lessonMaterials.concat(importedMaterials));
       if (!saved) return;
-      activeBook = imported[0].book;
+      activeBook = imported[0]?.book || importedMaterials[0]?.book || activeBook;
     }
-    setImportStatus(`已加入 ${imported.length} 个新词条（重复词已跳过）。`);
+    setImportStatus(`已加入 ${imported.length} 个新词条和 ${importedMaterials.length} 项课程资料；跳过重复词条 ${skippedWords} 个、课程资料 ${skippedMaterials} 项，忽略不完整项 ${incomplete} 项。`);
     elements["review-area"].replaceChildren();
     elements["import-progress"].hidden = true;
     if (imported.length) startStudy(lessonName(imported[0]));
+    else if (importedMaterials.length) startLessonContent(importedMaterials[0].lesson);
   });
 }
 
 elements["export-button"].addEventListener("click", () => {
-  const blob = new Blob([JSON.stringify({ version: 1, words }, null, 2)], { type: "application/json" });
+  const blob = new Blob([JSON.stringify({ version: 2, words, lessonMaterials }, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

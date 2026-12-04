@@ -4,13 +4,22 @@ import { request as httpRequest } from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { aiErrorMessage, createAppServer, DEFAULT_EXTRACTION_PROMPT, filterVocabularyItems, openAIBaseUrl, parseJsonContent } from "./server.mjs";
+import {
+  aiErrorMessage,
+  createAppServer,
+  DEFAULT_EXTRACTION_PROMPT,
+  filterGrammarItems,
+  filterLessonExamples,
+  filterVocabularyItems,
+  openAIBaseUrl,
+  parseJsonContent,
+} from "./server.mjs";
 import { selectedPages } from "./public/page-range.mjs";
 import { bookName, wordsForBook } from "./public/library.mjs";
 import { dueWords, matchesStudyAnswer, nextIntervalDays, normalizeJapaneseWord, normalizeKana, scheduleReview } from "./public/review.mjs";
 import { parseCsvRows, parseVocabularyCsv } from "./public/csv.mjs";
 import { dailyStudyStats, recordWritingAnswer, vocabularyProgress, weakVocabularyCount, writingAnswerAccuracy } from "./public/stats.mjs";
-import { mergeVocabulary } from "./public/backup.mjs";
+import { mergeLessonMaterials, mergeVocabulary } from "./public/backup.mjs";
 
 test("normalizes OpenAI SDK base URLs with or without a v1 suffix", () => {
   assert.equal(openAIBaseUrl("https://api.example.com"), "https://api.example.com/v1");
@@ -154,6 +163,25 @@ test("keeps only Japanese headwords assigned to a page in the submitted batch", 
   }]);
 });
 
+test("keeps lesson examples and grammar points in their own verified categories", () => {
+  assert.deepEqual(filterLessonExamples([
+    { sourceType: "example_sentence", lesson: "第1课", japanese: "これは本です。", meaning: "这是书。", page: 12 },
+    { sourceType: "example_sentence", japanese: "not Japanese", meaning: "不应导入", page: 12 },
+    { sourceType: "example_sentence", japanese: "猫", meaning: "页码不在本批次", page: 13 },
+    { japanese: "缺少来源标记", meaning: "不应导入", page: 12 },
+  ], [12]), [{
+    kind: "example", lesson: "第1课", japanese: "これは本です。", reading: "", meaning: "这是书。", page: 12,
+  }]);
+  assert.deepEqual(filterGrammarItems([
+    { sourceType: "grammar_point", lesson: "第1课", pattern: "〜は〜です", meaning: "表示判断", formation: "名词 + は + 名词 + です", page: 12 },
+    { sourceType: "grammar_point", pattern: "", meaning: "缺少形式", page: 12 },
+    { sourceType: "grammar_point", pattern: "〜てください", meaning: "页码不在本批次", page: 13 },
+  ], [12]), [{
+    kind: "grammar", lesson: "第1课", pattern: "〜は〜です", meaning: "表示判断",
+    formation: "名词 + は + 名词 + です", explanation: "", page: 12,
+  }]);
+});
+
 test("supports whole-book imports and selected ranges longer than 20 pages", () => {
   assert.deepEqual(selectedPages("12-18", 218), [12, 13, 14, 15, 16, 17, 18]);
   assert.equal(selectedPages("1-21", 218).length, 21);
@@ -214,6 +242,19 @@ test("merges JSON backups without replacing existing entries or duplicating word
     ["generated-id", "学校"],
   ]);
   assert.throws(() => mergeVocabulary(current, [{ meaning: "缺少日语单词" }]), /无效词条/);
+});
+
+test("merges lesson materials from backups without duplicating matching content", () => {
+  const current = [{ id: "example-1", kind: "example", book: "教材", lesson: "第1课", japanese: "これは本です。", meaning: "这是书。" }];
+  const ids = ["grammar-id"];
+  const result = mergeLessonMaterials(current, [
+    { ...current[0] },
+    { id: "example-1", kind: "grammar", book: "教材", lesson: "第1课", pattern: "〜は〜です", meaning: "表示判断" },
+  ], () => ids.shift());
+  assert.equal(result.added, 1);
+  assert.equal(result.skipped, 1);
+  assert.equal(result.lessonMaterials[1].id, "grammar-id");
+  assert.throws(() => mergeLessonMaterials(current, [{ kind: "grammar", pattern: "〜", meaning: "缺少课程" }]), /无效的例句或语法资料/);
 });
 
 test("counts unique words reviewed today using the local calendar day", () => {
@@ -325,6 +366,8 @@ test("builds a due review queue across all books and sorts by due time", () => {
 test("serves the app and supports Chat Completions, Responses, and Anthropic Messages SDKs", async (t) => {
   const assistantJson = JSON.stringify({
     items: [{ sourceType: "vocabulary_list", lesson: "第1课", word: "猫", reading: "ねこ", meaning: "猫", page: 12 }],
+    examples: [{ sourceType: "example_sentence", lesson: "第1课", japanese: "これは本です。", meaning: "这是书。", page: 12 }],
+    grammar: [{ sourceType: "grammar_point", lesson: "第1课", pattern: "〜は〜です", meaning: "表示判断", page: 12 }],
   });
   const received = [];
   const upstream = (await import("node:http")).createServer(async (request, response) => {
@@ -413,15 +456,25 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
       body: JSON.stringify({ pages: [{ page: 12, text: "教材词汇表", image: "data:image/jpeg;base64,Zm9v" }] }),
     });
     assert.equal(parsed.status, 200, type);
-    assert.deepEqual((await parsed.json()).items, [{
-      lesson: "第1课", word: "猫", reading: "ねこ", meaning: "猫",
-      partOfSpeech: "", example: "", page: 12,
-    }]);
+    assert.deepEqual(await parsed.json(), {
+      items: [{
+        lesson: "第1课", word: "猫", reading: "ねこ", meaning: "猫",
+        partOfSpeech: "", example: "", page: 12,
+      }],
+      examples: [{
+        kind: "example", lesson: "第1课", japanese: "これは本です。", reading: "", meaning: "这是书。", page: 12,
+      }],
+      grammar: [{
+        kind: "grammar", lesson: "第1课", pattern: "〜は〜です", meaning: "表示判断",
+        formation: "", explanation: "", page: 12,
+      }],
+    });
     assert.equal(received.at(-1).url, path);
     const requestBody = received.at(-1).body;
     const prompt = type === "responses" ? requestBody.input[0].content[0].text : requestBody.messages[0].content[0].text;
-    assert.match(prompt, /只处理页面上明确标注为/);
-    assert.match(prompt, /每条必须带 sourceType:"vocabulary_list"/);
+    assert.match(prompt, /词汇表或单词清单/);
+    assert.match(prompt, /example_sentence/);
+    assert.match(prompt, /grammar_point/);
     if (type === "chat_completions") {
       assert.equal(received.at(-1).headers.authorization, "Bearer test-key");
       assert.equal(requestBody.messages[0].content.some((part) => part.type === "image_url" && part.image_url.url === "data:image/jpeg;base64,Zm9v"), true);
@@ -483,6 +536,24 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   });
   assert.equal(savedWords.status, 200);
   assert.deepEqual((await (await fetch(`${appUrl}/api/words`)).json()).words, words);
+  const lessonMaterials = [
+    { id: "example-1", book: "教材", lesson: "第1课", kind: "example", japanese: "これは本です。", reading: "", meaning: "这是书。", page: 12 },
+    { id: "grammar-1", book: "教材", lesson: "第1课", kind: "grammar", pattern: "〜は〜です", meaning: "表示判断", formation: "", explanation: "", page: 12 },
+  ];
+  const savedLibrary = await fetch(`${appUrl}/api/library`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ words, lessonMaterials }),
+  });
+  assert.equal(savedLibrary.status, 200);
+  assert.deepEqual(await (await fetch(`${appUrl}/api/lesson-materials`)).json(), { lessonMaterials });
+  const invalidLibrary = await fetch(`${appUrl}/api/library`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ words: [], lessonMaterials: [{ ...lessonMaterials[0], id: "" }] }),
+  });
+  assert.equal(invalidLibrary.status, 400);
+  assert.deepEqual(await (await fetch(`${appUrl}/api/words`)).json(), { words });
   restartedApp = createAppServer({ settingsPath, databasePath });
   await new Promise((resolve) => restartedApp.listen(0, "127.0.0.1", resolve));
   const restartedUrl = `http://127.0.0.1:${restartedApp.address().port}`;
@@ -494,6 +565,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   assert.equal(persisted.prompt, "自定义提示词：只识别清单中的单词。");
   assert.equal("apiKey" in persisted, false);
   assert.deepEqual((await (await fetch(`${restartedUrl}/api/words`)).json()).words, words);
+  assert.deepEqual((await (await fetch(`${restartedUrl}/api/lesson-materials`)).json()).lessonMaterials, lessonMaterials);
   const persistedParse = await fetch(`${restartedUrl}/api/parse`, {
     method: "POST",
     headers: { "content-type": "application/json" },

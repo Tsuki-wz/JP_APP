@@ -4,15 +4,15 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f5f2eb">
-    <title>日语词汇背诵</title>
+    <title>日语教材学习</title>
     <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
     <main class="app-shell">
       <header class="topbar">
         <div>
-          <p class="eyebrow">JAPANESE VOCABULARY</p>
-          <h1>日语词汇背诵</h1>
+          <p class="eyebrow">JAPANESE STUDY LIBRARY</p>
+          <h1>日语教材学习</h1>
         </div>
         <button id="settings-toggle" class="button button-quiet" type="button" hidden>AI 设置</button>
       </header>
@@ -43,7 +43,7 @@
           <label class="wide">API 密钥
             <input id="api-key" type="password" autocomplete="off" placeholder="粘贴 API 密钥；留空沿用已保存密钥">
           </label>
-          <label class="wide">词汇提取提示词
+          <label class="wide">教材内容识别提示词
             <textarea id="api-prompt" rows="9" maxlength="20000" required></textarea>
           </label>
           <div class="wide form-actions">
@@ -56,8 +56,8 @@
       <section class="hero panel">
         <div class="hero-copy">
           <p class="eyebrow">按课学习 · 间隔复习</p>
-          <h2>把教材变成你的词库</h2>
-          <p class="muted">只提取明确词汇表或单词清单中的单词行。PDF 识别会将所选页面图像及可提取文字发送到你配置的 AI 服务；不想发送可改用 CSV 导入或手动添加。</p>
+          <h2>按课程整理词汇、例句和语法</h2>
+          <p class="muted">PDF 可识别明确标注的词汇表、例句和语法讲解，校对后分别保存到课程。页面图像及可提取文字会发送到你配置的 AI 服务；不想发送可改用 CSV 导入或手动添加。</p>
         </div>
         <div class="upload-controls">
           <label class="page-range-label">页码范围
@@ -78,8 +78,8 @@
       <section id="import-panel" class="panel import-panel" hidden>
         <div class="section-heading">
           <div>
-            <p class="eyebrow">VOCABULARY IMPORT</p>
-            <h2 id="import-title">导入词汇</h2>
+            <p class="eyebrow">LESSON CONTENT IMPORT</p>
+            <h2 id="import-title">导入教材内容</h2>
           </div>
           <button id="cancel-import" class="button button-quiet" type="button">取消</button>
         </div>
