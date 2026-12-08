@@ -112,13 +112,13 @@ function anthropicContent(prompt, pages) {
   return content;
 }
 
-async function requestAssistantText(settings, prompt, pages) {
+async function requestAssistantTextOnce(settings, prompt, pages) {
   if (settings.apiType === "messages") {
     const client = new Anthropic({
       apiKey: settings.apiKey,
       baseURL: settings.baseUrl.replace(/\/+$/, ""),
       timeout: 180_000,
-      maxRetries: 2,
+      maxRetries: 0,
     });
     const result = await client.messages.create({
       model: settings.model,
@@ -135,7 +135,7 @@ async function requestAssistantText(settings, prompt, pages) {
     apiKey: settings.apiKey,
     baseURL: openAIBaseUrl(settings.baseUrl),
     timeout: 180_000,
-    maxRetries: 2,
+    maxRetries: 0,
   });
   if (settings.apiType === "responses") {
     const result = await client.responses.create({
@@ -156,6 +156,25 @@ async function requestAssistantText(settings, prompt, pages) {
       : {}),
   });
   return responseText(result.choices[0]?.message?.content);
+}
+
+function isTransientAIError(error) {
+  if ([408, 409, 425, 429, 500, 502, 503, 504].includes(error.status)) return true;
+  if (/timeout|timed out|econnreset|econnrefused|eai_again|fetch failed|socket hang up|connection reset/i.test(error.message || "")) {
+    return true;
+  }
+  return ["APIConnectionError", "APIConnectionTimeoutError", "TimeoutError"].includes(error.name);
+}
+
+async function requestAssistantText(settings, prompt, pages) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await requestAssistantTextOnce(settings, prompt, pages);
+    } catch (error) {
+      if (attempt >= 2 || !isTransientAIError(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+    }
+  }
 }
 
 function clientErrorMessage(error, apiType) {

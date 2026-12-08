@@ -395,6 +395,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   });
   const received = [];
   const transientFailures = new Map();
+  const timeoutFailures = new Map();
   const upstream = (await import("node:http")).createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
@@ -406,6 +407,15 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
       if (attempts === 1) {
         response.writeHead(503, { "content-type": "application/json" });
         response.end(JSON.stringify({ error: { message: "Temporary upstream failure" } }));
+        return;
+      }
+    }
+    if (requestBody.model === "timeout-once") {
+      const attempts = (timeoutFailures.get(requestBody.model) || 0) + 1;
+      timeoutFailures.set(requestBody.model, attempts);
+      if (attempts === 1) {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { message: "Request timed out." } }));
         return;
       }
     }
@@ -556,6 +566,23 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   assert.equal(retriedParse.status, 200);
   assert.equal(received.length, beforeRetry + 2);
   assert.equal(transientFailures.get("retry-once"), 2);
+  const timeoutSettings = await fetch(`${appUrl}/api/settings`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      apiType: "chat_completions", baseUrl: upstreamUrl, model: "timeout-once", apiKey: "", reasoningEffort: "default",
+    }),
+  });
+  assert.equal(timeoutSettings.status, 200);
+  const beforeTimeoutRetry = received.length;
+  const retriedTimeout = await fetch(`${appUrl}/api/parse`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ pages: [{ page: 12, image: "data:image/jpeg;base64,Zm9v" }] }),
+  });
+  assert.equal(retriedTimeout.status, 200);
+  assert.equal(received.length, beforeTimeoutRetry + 2);
+  assert.equal(timeoutFailures.get("timeout-once"), 2);
   const invalidEffort = await fetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
