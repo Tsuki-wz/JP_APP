@@ -12,8 +12,17 @@ const root = fileURLToPath(new URL(".", import.meta.url));
 const publicRoot = resolve(root, "public");
 const port = Number(process.env.PORT || 4173);
 const apiTypes = new Set(["chat_completions", "responses", "messages"]);
-const reasoningEfforts = new Set(["default", "low", "medium", "high"]);
+const reasoningEfforts = {
+  chat_completions: new Set(["default", "none", "low", "high", "max"]),
+  responses: new Set(["default", "none", "minimal", "low", "medium", "high", "xhigh"]),
+  messages: new Set(["default", "low", "medium", "high", "max"]),
+};
 const maxPromptLength = 20_000;
+
+function normalizeReasoningEffort(apiType, value) {
+  const validEfforts = reasoningEfforts[apiType];
+  return validEfforts?.has(value) ? value : "default";
+}
 
 export const DEFAULT_EXTRACTION_PROMPT = `按页面分别识别词汇、例句和语法，并标注课程及页码：
 1. 词汇：提取明确标注为“词汇”“单词”“新出词”等清单中的词条；也提取正文、对话、阅读文章、例句、练习示例及教材后续句子中有学习价值的日语单词。正文词汇要还原为词典形（动词辞书形、形容词基本形），同一词只输出一次；优先名词、动词、形容词、副词及常用固定表达。不要把整句、短语说明、助词、助动词或仅因语法变化产生的词形当作词条。正文词汇需带上出现该词的原文日语句子作为 example；如果教材为该句提供中文翻译，也填入 exampleMeaning。不要把原文整句作为 word。
@@ -109,7 +118,7 @@ async function requestAssistantText(settings, prompt, pages) {
       apiKey: settings.apiKey,
       baseURL: settings.baseUrl.replace(/\/+$/, ""),
       timeout: 180_000,
-      maxRetries: 0,
+      maxRetries: 2,
     });
     const result = await client.messages.create({
       model: settings.model,
@@ -126,7 +135,7 @@ async function requestAssistantText(settings, prompt, pages) {
     apiKey: settings.apiKey,
     baseURL: openAIBaseUrl(settings.baseUrl),
     timeout: 180_000,
-    maxRetries: 0,
+    maxRetries: 2,
   });
   if (settings.apiType === "responses") {
     const result = await client.responses.create({
@@ -198,7 +207,7 @@ function loadAiSettings(settingsPath) {
   return {
     ...settings,
     prompt,
-    reasoningEffort: reasoningEfforts.has(settings.reasoningEffort) ? settings.reasoningEffort : "default",
+    reasoningEffort: normalizeReasoningEffort(settings.apiType, settings.reasoningEffort),
   };
 }
 
@@ -218,7 +227,7 @@ function parseStoredAiSettings(value) {
     return {
       ...settings,
       prompt,
-      reasoningEffort: reasoningEfforts.has(settings.reasoningEffort) ? settings.reasoningEffort : "default",
+      reasoningEffort: normalizeReasoningEffort(settings.apiType, settings.reasoningEffort),
     };
   } catch (error) {
     throw new Error(`SQLite 中的 AI 设置无效：${error.message}`);
@@ -467,7 +476,7 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
       sendJson(response, 400, { error: "请选择支持的 API 类型" });
       return;
     }
-    if (!reasoningEfforts.has(reasoningEffort)) {
+    if (!reasoningEfforts[apiType]?.has(reasoningEffort)) {
       sendJson(response, 400, { error: "请选择有效的思考强度" });
       return;
     }

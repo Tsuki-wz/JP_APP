@@ -33,6 +33,18 @@ const apiTypePresets = {
   responses: { baseUrl: "https://api.openai.com/v1", label: "Responses API" },
   messages: { baseUrl: "https://api.anthropic.com", label: "Messages API" },
 };
+const reasoningEffortOptions = {
+  chat_completions: [
+    ["default", "默认（由模型决定）"], ["none", "关闭"], ["low", "低"], ["high", "高"], ["max", "最高"],
+  ],
+  responses: [
+    ["default", "默认（由模型决定）"], ["none", "关闭"], ["minimal", "极低"], ["low", "低"],
+    ["medium", "中"], ["high", "高"], ["xhigh", "极高"],
+  ],
+  messages: [
+    ["default", "默认（由模型决定）"], ["low", "低"], ["medium", "中"], ["high", "高"], ["max", "最高"],
+  ],
+};
 
 let words = [];
 let lessonMaterials = [];
@@ -1097,9 +1109,9 @@ async function loadSettings() {
     if (!settings.canEdit) return;
     const apiType = apiTypePresets[settings.apiType] ? settings.apiType : "chat_completions";
     elements["api-type"].value = apiType;
+    updateReasoningEffortOptions(apiType, settings.reasoningEffort || "default");
     elements["api-base-url"].value = settings.baseUrl;
     elements["api-model"].value = settings.model;
-    elements["api-reasoning-effort"].value = settings.reasoningEffort || "default";
     elements["api-prompt"].value = settings.prompt || "";
     elements["settings-status"].textContent = settings.configured ? `已配置 · ${apiTypePresets[apiType].label} · ${settings.model}` : "未配置";
     elements["settings-status"].classList.toggle("ready", settings.configured);
@@ -1113,11 +1125,26 @@ elements["settings-toggle"].addEventListener("click", () => {
 });
 
 elements["api-type"].addEventListener("change", () => {
-  const preset = apiTypePresets[elements["api-type"].value];
+  const apiType = elements["api-type"].value;
+  const preset = apiTypePresets[apiType];
+  updateReasoningEffortOptions(apiType);
   elements["api-base-url"].value = preset.baseUrl;
   elements["api-model"].value = "";
   elements["api-model"].placeholder = "填写所选服务支持的视觉模型 ID";
 });
+
+function updateReasoningEffortOptions(apiType, selectedValue = "default") {
+  const options = reasoningEffortOptions[apiType] || reasoningEffortOptions.chat_completions;
+  elements["api-reasoning-effort"].replaceChildren(...options.map(([value, label]) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    return option;
+  }));
+  elements["api-reasoning-effort"].value = options.some(([value]) => value === selectedValue)
+    ? selectedValue
+    : "default";
+}
 
 elements["settings-form"].addEventListener("submit", async (event) => {
   event.preventDefault();

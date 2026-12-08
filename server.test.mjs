@@ -394,10 +394,21 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     grammar: [{ sourceType: "grammar_point", lesson: "第1课", pattern: "〜は〜です", meaning: "表示判断", page: 12 }],
   });
   const received = [];
+  const transientFailures = new Map();
   const upstream = (await import("node:http")).createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
-    received.push({ url: request.url, headers: request.headers, body: JSON.parse(body) });
+    const requestBody = JSON.parse(body);
+    received.push({ url: request.url, headers: request.headers, body: requestBody });
+    if (requestBody.model === "retry-once") {
+      const attempts = (transientFailures.get(requestBody.model) || 0) + 1;
+      transientFailures.set(requestBody.model, attempts);
+      if (attempts === 1) {
+        response.writeHead(503, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { message: "Temporary upstream failure" } }));
+        return;
+      }
+    }
     if (request.url === "/v1/responses" && received.at(-1).body.model === "responses-image-rejected") {
       response.writeHead(400, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: { message: "Model 'test-model' does not support image inputs." } }));
@@ -528,6 +539,23 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
       assert.equal(requestBody.messages[0].content.some((part) => part.type === "image" && part.source.data === "Zm9v"), true);
     }
   }
+  const retrySettings = await fetch(`${appUrl}/api/settings`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      apiType: "chat_completions", baseUrl: upstreamUrl, model: "retry-once", apiKey: "", reasoningEffort: "default",
+    }),
+  });
+  assert.equal(retrySettings.status, 200);
+  const beforeRetry = received.length;
+  const retriedParse = await fetch(`${appUrl}/api/parse`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ pages: [{ page: 12, image: "data:image/jpeg;base64,Zm9v" }] }),
+  });
+  assert.equal(retriedParse.status, 200);
+  assert.equal(received.length, beforeRetry + 2);
+  assert.equal(transientFailures.get("retry-once"), 2);
   const invalidEffort = await fetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -536,6 +564,29 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     }),
   });
   assert.equal(invalidEffort.status, 400);
+  const unsupportedChatEffort = await fetch(`${appUrl}/api/settings`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      apiType: "chat_completions", baseUrl: upstreamUrl, model: "test-model", apiKey: "", reasoningEffort: "medium",
+    }),
+  });
+  assert.equal(unsupportedChatEffort.status, 400);
+  const maximumChatEffort = await fetch(`${appUrl}/api/settings`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      apiType: "chat_completions", baseUrl: upstreamUrl, model: "test-model", apiKey: "", reasoningEffort: "max",
+    }),
+  });
+  assert.equal(maximumChatEffort.status, 200);
+  const maximumParse = await fetch(`${appUrl}/api/parse`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ pages: [{ page: 12, image: "data:image/jpeg;base64,Zm9v" }] }),
+  });
+  assert.equal(maximumParse.status, 200);
+  assert.equal(received.at(-1).body.reasoning_effort, "max");
   const rejectedSettings = await fetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
