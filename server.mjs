@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL(".", import.meta.url));
 const publicRoot = resolve(root, "public");
 const port = Number(process.env.PORT || 4173);
 const apiTypes = new Set(["chat_completions", "responses", "messages"]);
+const reasoningEfforts = new Set(["default", "low", "medium", "high"]);
 const maxPromptLength = 20_000;
 
 export const DEFAULT_EXTRACTION_PROMPT = `按页面分别识别词汇、例句和语法，并标注课程及页码：
@@ -113,6 +114,9 @@ async function requestAssistantText(settings, prompt, pages) {
     const result = await client.messages.create({
       model: settings.model,
       max_tokens: 4096,
+      ...(settings.reasoningEffort && settings.reasoningEffort !== "default"
+        ? { output_config: { effort: settings.reasoningEffort } }
+        : {}),
       messages: [{ role: "user", content: anthropicContent(prompt, pages) }],
     });
     return responseText(result.content);
@@ -127,6 +131,9 @@ async function requestAssistantText(settings, prompt, pages) {
   if (settings.apiType === "responses") {
     const result = await client.responses.create({
       model: settings.model,
+      ...(settings.reasoningEffort && settings.reasoningEffort !== "default"
+        ? { reasoning: { effort: settings.reasoningEffort } }
+        : {}),
       input: [{ role: "user", content: openAIContent(prompt, pages, true) }],
     });
     return result.output_text || responseText((result.output || []).flatMap((item) => item.content || []));
@@ -135,6 +142,9 @@ async function requestAssistantText(settings, prompt, pages) {
     model: settings.model,
     messages: [{ role: "user", content: openAIContent(prompt, pages) }],
     temperature: 0,
+    ...(settings.reasoningEffort && settings.reasoningEffort !== "default"
+      ? { reasoning_effort: settings.reasoningEffort }
+      : {}),
   });
   return responseText(result.choices[0]?.message?.content);
 }
@@ -185,7 +195,11 @@ function loadAiSettings(settingsPath) {
   if (prompt.length > maxPromptLength) {
     throw new Error("本地 AI 提示词超过长度限制，请编辑设置文件后重启。");
   }
-  return { ...settings, prompt };
+  return {
+    ...settings,
+    prompt,
+    reasoningEffort: reasoningEfforts.has(settings.reasoningEffort) ? settings.reasoningEffort : "default",
+  };
 }
 
 function parseStoredAiSettings(value) {
@@ -201,7 +215,11 @@ function parseStoredAiSettings(value) {
       ? settings.prompt.trim()
       : DEFAULT_EXTRACTION_PROMPT;
     if (prompt.length > maxPromptLength) throw new Error("提示词超过长度限制");
-    return { ...settings, prompt };
+    return {
+      ...settings,
+      prompt,
+      reasoningEffort: reasoningEfforts.has(settings.reasoningEffort) ? settings.reasoningEffort : "default",
+    };
   } catch (error) {
     throw new Error(`SQLite 中的 AI 设置无效：${error.message}`);
   }
@@ -427,6 +445,7 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
       apiType,
       baseUrl: aiSettings?.baseUrl ?? (apiType === "chat_completions" ? "https://api.deepseek.com" : providerBaseUrl(apiType)),
       model: aiSettings?.model ?? "deepseek-chat",
+      reasoningEffort: aiSettings?.reasoningEffort ?? "default",
       prompt: aiSettings?.prompt ?? DEFAULT_EXTRACTION_PROMPT,
     });
     return;
@@ -441,10 +460,15 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
     const apiType = String(body.apiType || "chat_completions");
     const baseUrl = String(body.baseUrl || "").trim();
     const model = String(body.model || "").trim();
+    const reasoningEffort = String(body.reasoningEffort || "default");
     const submittedApiKey = String(body.apiKey || "").trim();
     const submittedPrompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
     if (!apiTypes.has(apiType)) {
       sendJson(response, 400, { error: "请选择支持的 API 类型" });
+      return;
+    }
+    if (!reasoningEfforts.has(reasoningEffort)) {
+      sendJson(response, 400, { error: "请选择有效的思考强度" });
       return;
     }
     let parsedUrl;
@@ -468,14 +492,14 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
       sendJson(response, 400, { error: `提示词不能超过 ${maxPromptLength} 个字符` });
       return;
     }
-    const settings = { apiType, baseUrl, model, apiKey, prompt };
+    const settings = { apiType, baseUrl, model, reasoningEffort, apiKey, prompt };
     try {
       await settingsStore.set(settings);
     } catch (error) {
       sendJson(response, 500, { error: error.message });
       return;
     }
-    sendJson(response, 200, { configured: true, apiType, baseUrl, model, prompt });
+    sendJson(response, 200, { configured: true, apiType, baseUrl, model, reasoningEffort, prompt });
     return;
   }
 

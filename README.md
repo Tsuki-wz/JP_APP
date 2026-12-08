@@ -7,7 +7,7 @@
 1. 安装 Node.js 20.16 或更高版本。
 2. 在此文件夹运行 `npm install`。
 3. 运行 `npm start`，然后打开 `http://127.0.0.1:4173`。
-4. 点“AI 设置”，选择 Chat Completions、OpenAI Responses 或 Anthropic Messages API，再填写 API 地址、模型名称和 API 密钥。调用使用 OpenAI 与 Anthropic 官方 JavaScript SDK；密钥和可编辑的内容识别提示词保存在本机 SQLite 数据库中，不会写入项目；密钥不会返回给浏览器。留空密钥可沿用已保存值。
+4. 点“AI 设置”，选择 Chat Completions、OpenAI Responses 或 Anthropic Messages API，再填写 API 地址、模型名称和 API 密钥。可设置思考强度；仅支持该参数的模型会应用所选值，默认选项不发送该参数。调用使用 OpenAI 与 Anthropic 官方 JavaScript SDK；密钥和可编辑的内容识别提示词保存在本机 SQLite 数据库中，不会写入项目；密钥不会返回给浏览器。留空密钥可沿用已保存值。
 5. 选择 PDF。所选页面图片及可能存在的文字层会发送给你配置的 AI 服务；校对词汇、例句和语法点后再按课程保存。
 
 ## 当前版本说明

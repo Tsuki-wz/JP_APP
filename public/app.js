@@ -18,7 +18,7 @@ const STUDY_MODES = ["flashcard", "kanji_to_kana", "kana_to_kanji", "meaning_to_
 const STUDY_DIRECTIONS = ["jp_to_cn", "cn_to_jp"];
 const elements = Object.fromEntries([
   "settings-toggle", "settings-panel", "settings-form", "settings-status",
-  "settings-message", "api-type", "api-base-url", "api-model", "api-key", "api-prompt", "pdf-input", "csv-input", "backup-input",
+  "settings-message", "api-type", "api-base-url", "api-model", "api-reasoning-effort", "api-key", "api-prompt", "pdf-input", "csv-input", "backup-input",
   "page-range", "import-panel", "import-title", "import-status", "import-progress",
   "import-progress-bar", "review-area", "cancel-import", "lesson-list",
   "total-count", "reviewed-count", "due-count", "empty-library", "clear-library", "add-word", "book-select-label", "book-select",
@@ -1099,6 +1099,7 @@ async function loadSettings() {
     elements["api-type"].value = apiType;
     elements["api-base-url"].value = settings.baseUrl;
     elements["api-model"].value = settings.model;
+    elements["api-reasoning-effort"].value = settings.reasoningEffort || "default";
     elements["api-prompt"].value = settings.prompt || "";
     elements["settings-status"].textContent = settings.configured ? `已配置 · ${apiTypePresets[apiType].label} · ${settings.model}` : "未配置";
     elements["settings-status"].classList.toggle("ready", settings.configured);
@@ -1126,6 +1127,7 @@ elements["settings-form"].addEventListener("submit", async (event) => {
       apiType: elements["api-type"].value,
       baseUrl: elements["api-base-url"].value,
       model: elements["api-model"].value,
+      reasoningEffort: elements["api-reasoning-effort"].value,
       apiKey: elements["api-key"].value,
       prompt: elements["api-prompt"].value,
     });

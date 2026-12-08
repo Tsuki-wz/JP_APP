@@ -69,6 +69,7 @@ test("limits AI settings details and updates to the configured Cloudflare Access
       apiType: "chat_completions",
       baseUrl: "https://api.example.com",
       model: "private-model",
+      reasoningEffort: "high",
       apiKey: "private-key",
       prompt: "private prompt",
     }),
@@ -87,6 +88,7 @@ test("limits AI settings details and updates to the configured Cloudflare Access
       apiType: "chat_completions",
       baseUrl: "https://attacker.example.com",
       model: "changed-model",
+      reasoningEffort: "low",
       apiKey: "changed-key",
       prompt: "changed prompt",
     }),
@@ -99,6 +101,7 @@ test("limits AI settings details and updates to the configured Cloudflare Access
   const adminSettings = await adminSettingsResponse.json();
   assert.equal(adminSettings.canEdit, true);
   assert.equal(adminSettings.model, "private-model");
+  assert.equal(adminSettings.reasoningEffort, "high");
   assert.equal(adminSettings.prompt, "private prompt");
   assert.equal("apiKey" in adminSettings, false);
 });
@@ -450,7 +453,11 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   const appUrl = `http://127.0.0.1:${app.address().port}`;
   const upstreamUrl = `http://127.0.0.1:${upstream.address().port}`;
   const initialSettings = await fetch(`${appUrl}/api/settings`);
-  assert.equal((await initialSettings.json()).prompt, DEFAULT_EXTRACTION_PROMPT);
+  const initialSettingsBody = await initialSettings.json();
+  assert.equal(initialSettingsBody.prompt, DEFAULT_EXTRACTION_PROMPT);
+  assert.equal(initialSettingsBody.reasoningEffort, "default");
+  const settingsPage = await fetch(`${appUrl}/`);
+  assert.match(await settingsPage.text(), /id="api-reasoning-effort"/);
   for (const path of ["/", "/app.js", "/page-range.mjs", "/library.mjs", "/review.mjs", "/quiz.mjs", "/csv.mjs", "/stats.mjs", "/backup.mjs", "/vendor/pdf.mjs", "/vendor/pdf.worker.mjs"]) {
     const response = await fetch(`${appUrl}${path}`);
     assert.equal(response.status, 200, path);
@@ -465,11 +472,14 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     const settings = await fetch(`${appUrl}/api/settings`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ apiType: type, baseUrl: upstreamUrl, model: "test-model", apiKey: "test-key" }),
+      body: JSON.stringify({
+        apiType: type, baseUrl: upstreamUrl, model: "test-model", apiKey: "test-key", reasoningEffort: "high",
+      }),
     });
     assert.equal(settings.status, 200);
     const savedSettings = await settings.json();
     assert.equal(savedSettings.apiType, type);
+    assert.equal(savedSettings.reasoningEffort, "high");
     assert.equal(savedSettings.prompt, DEFAULT_EXTRACTION_PROMPT);
     const parsed = await fetch(`${appUrl}/api/parse`, {
       method: "POST",
@@ -496,6 +506,9 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     });
     assert.equal(received.at(-1).url, path);
     const requestBody = received.at(-1).body;
+    if (type === "chat_completions") assert.equal(requestBody.reasoning_effort, "high");
+    else if (type === "responses") assert.deepEqual(requestBody.reasoning, { effort: "high" });
+    else assert.deepEqual(requestBody.output_config, { effort: "high" });
     const prompt = type === "responses" ? requestBody.input[0].content[0].text : requestBody.messages[0].content[0].text;
     assert.match(prompt, /context_vocabulary/);
     assert.match(prompt, /example_sentence/);
@@ -515,6 +528,14 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
       assert.equal(requestBody.messages[0].content.some((part) => part.type === "image" && part.source.data === "Zm9v"), true);
     }
   }
+  const invalidEffort = await fetch(`${appUrl}/api/settings`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      apiType: "chat_completions", baseUrl: upstreamUrl, model: "test-model", apiKey: "", reasoningEffort: "extreme",
+    }),
+  });
+  assert.equal(invalidEffort.status, 400);
   const rejectedSettings = await fetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -538,7 +559,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      apiType: "messages", baseUrl: upstreamUrl, model: "test-model", apiKey: "",
+      apiType: "messages", baseUrl: upstreamUrl, model: "test-model", reasoningEffort: "medium", apiKey: "",
       prompt: "自定义提示词：只识别清单中的单词。",
     }),
   });
@@ -588,6 +609,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   assert.equal(persisted.configured, true);
   assert.equal(persisted.apiType, "messages");
   assert.equal(persisted.model, "test-model");
+  assert.equal(persisted.reasoningEffort, "medium");
   assert.equal(persisted.prompt, "自定义提示词：只识别清单中的单词。");
   assert.equal("apiKey" in persisted, false);
   assert.deepEqual((await (await fetch(`${restartedUrl}/api/words`)).json()).words, words);
@@ -621,13 +643,16 @@ test("migrates existing AI settings files into SQLite and uses the default promp
   const response = await fetch(`http://127.0.0.1:${app.address().port}/api/settings`);
   const settings = await response.json();
   assert.equal(settings.configured, true);
+  assert.equal(settings.reasoningEffort, "default");
   assert.equal(settings.prompt, DEFAULT_EXTRACTION_PROMPT);
   await new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve()));
   await rm(settingsPath);
   app = createAppServer({ settingsPath, databasePath });
   await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
   const restartedResponse = await fetch(`http://127.0.0.1:${app.address().port}/api/settings`);
-  assert.equal((await restartedResponse.json()).configured, true);
+  const restartedSettings = await restartedResponse.json();
+  assert.equal(restartedSettings.configured, true);
+  assert.equal(restartedSettings.reasoningEffort, "default");
 });
 
 test("migrates legacy vocabulary only into an empty database and preserves it across restarts", async (t) => {
