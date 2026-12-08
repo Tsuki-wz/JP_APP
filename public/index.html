@@ -190,6 +190,17 @@
       </section>
       <footer>词库与学习记录保存在本机 SQLite 数据库；每日目标、练习偏好和语音偏好保存在当前浏览器。请定期导出备份。</footer>
     </main>
+    <div id="confirm-overlay" class="confirm-overlay" hidden>
+      <section class="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+        <p class="eyebrow">JAPANESE STUDY LIBRARY</p>
+        <h2 id="confirm-title">请确认</h2>
+        <p id="confirm-message" class="confirm-message"></p>
+        <div class="confirm-actions">
+          <button id="confirm-cancel" class="button button-quiet" type="button">取消</button>
+          <button id="confirm-accept" class="button button-primary" type="button">继续</button>
+        </div>
+      </section>
+    </div>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

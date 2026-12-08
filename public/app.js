@@ -19,6 +19,7 @@ const STUDY_DIRECTIONS = ["jp_to_cn", "cn_to_jp"];
 const elements = Object.fromEntries([
   "settings-toggle", "settings-panel", "settings-form", "settings-status",
   "settings-message", "api-type", "api-base-url", "api-model", "api-reasoning-effort", "api-key", "api-prompt", "pdf-input", "csv-input", "backup-input",
+  "confirm-overlay", "confirm-title", "confirm-message", "confirm-cancel", "confirm-accept",
   "page-range", "import-panel", "import-title", "import-status", "import-progress",
   "import-progress-bar", "review-area", "cancel-import", "lesson-list",
   "total-count", "reviewed-count", "due-count", "empty-library", "clear-library", "add-word", "book-select-label", "book-select",
@@ -55,6 +56,58 @@ let legacyBackup = null;
 let databaseReady = false;
 let savingWords = false;
 let savingLibrary = false;
+let pendingConfirmResolve = null;
+let previousConfirmFocus = null;
+
+function settleConfirm(accepted) {
+  if (!pendingConfirmResolve) return;
+  const resolve = pendingConfirmResolve;
+  const returnFocus = previousConfirmFocus;
+  pendingConfirmResolve = null;
+  previousConfirmFocus = null;
+  elements["confirm-overlay"].hidden = true;
+  resolve(accepted);
+  if (returnFocus?.isConnected && typeof returnFocus.focus === "function") returnFocus.focus();
+}
+
+function showConfirm(message, { title = "请确认", acceptLabel = "继续", danger = false } = {}) {
+  if (pendingConfirmResolve) settleConfirm(false);
+  elements["confirm-title"].textContent = title;
+  elements["confirm-message"].textContent = message;
+  elements["confirm-accept"].textContent = acceptLabel;
+  elements["confirm-accept"].classList.toggle("button-delete", danger);
+  elements["confirm-accept"].classList.toggle("button-primary", !danger);
+  previousConfirmFocus = document.activeElement;
+  elements["confirm-overlay"].hidden = false;
+  return new Promise((resolve) => {
+    pendingConfirmResolve = resolve;
+    elements["confirm-cancel"].focus();
+  });
+}
+
+elements["confirm-cancel"].addEventListener("click", () => settleConfirm(false));
+elements["confirm-accept"].addEventListener("click", () => settleConfirm(true));
+elements["confirm-overlay"].addEventListener("click", (event) => {
+  if (event.target === elements["confirm-overlay"]) settleConfirm(false);
+});
+elements["confirm-overlay"].addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    settleConfirm(false);
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const focusable = [elements["confirm-cancel"], elements["confirm-accept"]];
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+});
 let activeBook = "";
 let activeLesson = "";
 let studyDirection = studyPreferences.direction;
@@ -838,13 +891,21 @@ function renderLessonMaterialEditor(material = null) {
 
 async function deleteLessonMaterial(material) {
   const label = material.kind === "example" ? material.japanese : material.pattern;
-  if (!window.confirm(`确定删除“${label}”？此操作无法撤销。`)) return;
+  if (!await showConfirm(`确定删除“${label}”？此操作无法撤销。`, {
+    title: "删除课程资料",
+    acceptLabel: "删除",
+    danger: true,
+  })) return;
   const saved = await saveLibrary(words, lessonMaterials.filter((item) => item.id !== material.id));
   if (saved) startLessonContent(activeLesson);
 }
 
 async function deleteWord(word) {
-  if (!window.confirm(`确定删除“${word.word}”？此操作无法撤销。`)) return;
+  if (!await showConfirm(`确定删除“${word.word}”？此操作无法撤销。`, {
+    title: "删除词条",
+    acceptLabel: "删除",
+    danger: true,
+  })) return;
   const saved = await saveWords(words.filter((item) => item.id !== word.id));
   if (!saved) return;
   studyWords = studyWords.filter((item) => item.id !== word.id);
@@ -1079,7 +1140,11 @@ async function rateWord(word, rating) {
 
 async function clearLibrary() {
   if (words.length === 0 && lessonMaterials.length === 0) return;
-  if (!window.confirm(`确定删除所有书籍中的全部 ${words.length} 个词条和 ${lessonMaterials.length} 项课程资料？此操作无法撤销。`)) return;
+  if (!await showConfirm(`确定删除所有书籍中的全部 ${words.length} 个词条和 ${lessonMaterials.length} 项课程资料？此操作无法撤销。`, {
+    title: "清空所有书籍",
+    acceptLabel: "全部删除",
+    danger: true,
+  })) return;
   const saved = await saveLibrary([], []);
   if (!saved) return;
   activeBook = "";
@@ -1202,8 +1267,9 @@ elements["pdf-input"].addEventListener("change", async (event) => {
       elements["settings-panel"].hidden = false;
       throw new Error("请先在“AI 设置”中配置 API 地址、模型和密钥。");
     }
-    const accepted = window.confirm(
+    const accepted = await showConfirm(
       "PDF 识别会将所选页面的渲染图像及可提取文字发送到 AI 设置中配置的服务进行处理。若该服务位于云端，内容会离开本机。不想发送时可取消，并改用 CSV 导入或手动添加。\n\n现在继续吗？",
+      { title: "PDF 内容与隐私", acceptLabel: "继续识别" },
     );
     if (!accepted) {
       setImportStatus("已取消；没有读取或发送 PDF 页面内容。可改用 CSV 导入或手动添加。");
@@ -1220,8 +1286,9 @@ elements["pdf-input"].addEventListener("change", async (event) => {
     const pageNumbers = selectedPages(pageRange, pdf.numPages);
     if (pageNumbers.length > 20) {
       const requestCount = Math.ceil(pageNumbers.length / 4);
-      const accepted = window.confirm(
+      const accepted = await showConfirm(
         `本次将处理 ${pageNumbers.length} 页，并把页面图片发送给视觉 AI，预计约 ${requestCount} 次请求；耗时和费用取决于 AI 服务。确定继续吗？\n\n取消后可缩小页码范围，按课程分批导入。`,
+        { title: "确认批量识别", acceptLabel: "继续处理" },
       );
       if (!accepted) {
         setImportStatus("已取消导入。缩小页码范围后，可重新选择 PDF。");
@@ -1331,8 +1398,9 @@ elements["backup-input"].addEventListener("change", async (event) => {
       setImportStatus(`没有新增内容；跳过重复词条 ${merged.skipped} 个、课程资料 ${mergedMaterials.skipped} 项。`);
       return;
     }
-    const accepted = window.confirm(
+    const accepted = await showConfirm(
       `备份将新增 ${merged.added} 个词条和 ${mergedMaterials.added} 项课程资料，跳过重复词条 ${merged.skipped} 个、课程资料 ${mergedMaterials.skipped} 项。合并不会删除当前词库。继续吗？`,
+      { title: "合并备份", acceptLabel: "合并导入" },
     );
     if (!accepted || taskId !== currentPdfTask) {
       setImportStatus("已取消备份导入。");

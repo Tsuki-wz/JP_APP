@@ -198,6 +198,36 @@ h2 { margin: 0; font-size: 19px; letter-spacing: -.025em; }
 .error-text { color: #a64c38; }
 footer { padding: 20px 4px 0; text-align: center; font-size: 11px; }
 
+.confirm-overlay {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(25, 30, 24, .48);
+  backdrop-filter: blur(3px);
+}
+.confirm-dialog {
+  width: min(100%, 440px);
+  padding: 26px;
+  border: 1px solid rgba(35, 40, 32, .08);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 24px 70px rgba(22, 28, 21, .24);
+  animation: confirm-enter .16s ease-out;
+}
+.confirm-dialog .eyebrow { margin-bottom: 9px; }
+.confirm-dialog h2 { font-size: 20px; }
+.confirm-message { margin: 12px 0 22px; color: var(--muted); font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.confirm-dialog button:focus-visible { outline: 3px solid rgba(67, 91, 66, .35); outline-offset: 2px; }
+.confirm-dialog .button-delete:focus-visible { outline-color: rgba(166, 76, 56, .35); }
+@keyframes confirm-enter {
+  from { opacity: 0; transform: translateY(6px) scale(.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
 @media (max-width: 720px) {
   .app-shell { padding: 24px 15px; }
   .hero { align-items: flex-start; flex-direction: column; padding: 22px; }
@@ -222,4 +252,10 @@ footer { padding: 20px 4px 0; text-align: center; font-size: 11px; }
   .tts-control-label:first-child select { max-width: 70%; }
   .study-content { min-height: 265px; }
   .welcome-state { min-height: 235px; }
+  .confirm-dialog { padding: 22px; }
+  .confirm-actions .button { flex: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .confirm-dialog { animation: none; }
 }
