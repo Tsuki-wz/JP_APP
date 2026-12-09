@@ -6,11 +6,13 @@ import { parseVocabularyCsv } from "/csv.mjs";
 import { matchesQuizAnswer } from "/quiz.mjs";
 import { dailyStudyStats, recordWritingAnswer, vocabularyProgress, weakVocabularyCount, writingAnswerAccuracy } from "/stats.mjs";
 import { mergeLessonMaterials, mergeVocabulary } from "/backup.mjs";
+import { runBatchWorkers } from "/batch-queue.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.mjs";
 
 const STORAGE_KEY = "lesson-vocabulary-v1";
 const DAILY_GOAL_KEY = "lesson-vocabulary-daily-goal-v1";
+const PDF_PARALLELISM_KEY = "lesson-vocabulary-pdf-parallelism-v1";
 const STUDY_PREFERENCES_KEY = "lesson-vocabulary-study-v1";
 const TTS_SETTINGS_KEY = "lesson-vocabulary-tts-v1";
 const TTS_RATES = [0.75, 0.9, 1, 1.1, 1.25];
@@ -20,7 +22,7 @@ const elements = Object.fromEntries([
   "settings-toggle", "settings-panel", "settings-form", "settings-status",
   "settings-message", "api-type", "api-base-url", "api-model", "api-reasoning-effort", "api-key", "api-prompt", "pdf-input", "csv-input", "backup-input",
   "confirm-overlay", "confirm-title", "confirm-message", "confirm-cancel", "confirm-accept",
-  "page-range", "import-panel", "import-title", "import-status", "import-progress",
+  "page-range", "pdf-parallelism", "pdf-parallelism-status", "import-panel", "import-title", "import-status", "import-progress",
   "import-progress-bar", "review-area", "cancel-import", "lesson-list",
   "total-count", "reviewed-count", "due-count", "empty-library", "clear-library", "add-word", "book-select-label", "book-select",
   "study-title", "study-counter", "study-mode", "study-direction", "study-direction-label", "review-due", "review-all-due", "review-missed",
@@ -50,6 +52,7 @@ const reasoningEffortOptions = {
 let words = [];
 let lessonMaterials = [];
 let dailyGoal = loadDailyGoal();
+let pdfParallelism = loadPdfParallelism();
 const studyPreferences = loadStudyPreferences();
 let ttsPreferences = loadTtsPreferences();
 let legacyBackup = null;
@@ -118,7 +121,29 @@ let studyIndex = 0;
 let studyMode = "lesson";
 let quizState = null;
 let currentPdfTask = 0;
+let activeParseJobId = "";
+let stopActiveParseJobPolling = null;
 let importingBook = "";
+
+elements["pdf-parallelism"].value = String(pdfParallelism);
+elements["pdf-parallelism"].addEventListener("change", () => {
+  const value = Number(elements["pdf-parallelism"].value);
+  if (!Number.isFinite(value) || !Number.isInteger(value) || value < 1) {
+    elements["pdf-parallelism-status"].textContent = "请输入大于或等于 1 的整数；已恢复上次设置。";
+    elements["pdf-parallelism-status"].classList.add("error-text");
+    elements["pdf-parallelism"].value = String(pdfParallelism);
+    return;
+  }
+  pdfParallelism = value;
+  try {
+    localStorage.setItem(PDF_PARALLELISM_KEY, String(pdfParallelism));
+    elements["pdf-parallelism-status"].textContent = "";
+    elements["pdf-parallelism-status"].classList.remove("error-text");
+  } catch (error) {
+    elements["pdf-parallelism-status"].textContent = `并行数仅在当前页面有效，无法保存到浏览器：${error.message}`;
+    elements["pdf-parallelism-status"].classList.add("error-text");
+  }
+});
 
 function materialLessonName(material) {
   return String(material.lesson || "未分类").trim() || "未分类";
@@ -134,6 +159,15 @@ function loadDailyGoal() {
     return Number.isInteger(savedGoal) && savedGoal >= 1 && savedGoal <= 1000 ? savedGoal : 20;
   } catch {
     return 20;
+  }
+}
+
+function loadPdfParallelism() {
+  try {
+    const value = Number(localStorage.getItem(PDF_PARALLELISM_KEY));
+    return Number.isFinite(value) && Number.isInteger(value) && value >= 1 ? value : 2;
+  } catch {
+    return 2;
   }
 }
 
@@ -1241,6 +1275,13 @@ function setImportStatus(message, isError = false) {
 
 function cancelImport() {
   currentPdfTask += 1;
+  stopActiveParseJobPolling?.();
+  stopActiveParseJobPolling = null;
+  if (activeParseJobId) {
+    const jobId = activeParseJobId;
+    activeParseJobId = "";
+    void api(`/api/parse/jobs/${jobId}`, undefined, "DELETE").catch((error) => console.error("取消 PDF 识别任务失败：", error));
+  }
   elements["import-panel"].hidden = true;
   elements["review-area"].replaceChildren();
   elements["pdf-input"].value = "";
@@ -1260,7 +1301,11 @@ elements["pdf-input"].addEventListener("change", async (event) => {
   elements["import-progress"].hidden = false;
   elements["import-progress-bar"].style.width = "0%";
   const taskId = ++currentPdfTask;
+  let parseJobId = "";
   try {
+    if (!Number.isFinite(pdfParallelism) || !Number.isInteger(pdfParallelism) || pdfParallelism < 1) {
+      throw new Error("并行批次数必须是大于或等于 1 的整数。");
+    }
     const settings = await api("/api/settings");
     if (taskId !== currentPdfTask) return;
     if (!settings.configured) {
@@ -1298,16 +1343,46 @@ elements["pdf-input"].addEventListener("change", async (event) => {
       }
     }
     const batchSize = 4;
-    const batchCount = Math.ceil(pageNumbers.length / batchSize);
-    const extracted = { items: [], examples: [], grammar: [] };
-    for (let index = 0; index < batchCount; index += 1) {
+    const batches = Array.from({ length: Math.ceil(pageNumbers.length / batchSize) }, (_, index) =>
+      pageNumbers.slice(index * batchSize, (index + 1) * batchSize));
+    const batchCount = batches.length;
+    const workerCount = Math.min(pdfParallelism, batchCount);
+    const job = await api("/api/parse/jobs", { totalBatches: batchCount, concurrency: workerCount });
+    parseJobId = job.jobId;
+    if (taskId !== currentPdfTask) {
+      void api(`/api/parse/jobs/${job.jobId}`, undefined, "DELETE").catch((error) => console.error("清理 PDF 识别任务失败：", error));
+      return;
+    }
+    activeParseJobId = job.jobId;
+    let preparedPages = 0;
+    let uploadedBatches = 0;
+    let latestJobStatus = { active: 0, completedBatches: 0, failedBatches: 0 };
+    const updateProgress = () => {
       if (taskId !== currentPdfTask) return;
+      const preparationProgress = 35 * preparedPages / pageNumbers.length;
+      const recognitionProgress = 60 * latestJobStatus.completedBatches / batchCount;
+      elements["import-progress-bar"].style.width = `${Math.round(preparationProgress + recognitionProgress)}%`;
+      setImportStatus(
+        `服务端并行识别中：${latestJobStatus.completedBatches}/${batchCount} 批完成，${uploadedBatches}/${batchCount} 批已上传，${preparedPages}/${pageNumbers.length} 页图片已准备；${latestJobStatus.active} 个 AI 请求处理中（并行数 ${workerCount}）。`,
+      );
+    };
+    let stopPolling = false;
+    stopActiveParseJobPolling = () => { stopPolling = true; };
+    const pollJob = async () => {
+      while (!stopPolling && taskId === currentPdfTask) {
+        latestJobStatus = await api(`/api/parse/jobs/${job.jobId}`);
+        updateProgress();
+        if (latestJobStatus.complete) return latestJobStatus;
+        await new Promise((resolve) => setTimeout(resolve, 750));
+      }
+      return null;
+    };
+    const pollPromise = pollJob();
+    void pollPromise.catch(() => {});
+    const uploadResults = await runBatchWorkers(batchCount, workerCount, async (index) => {
       const pageBatch = [];
-      const batchStart = index * batchSize;
-      const batchEnd = Math.min(batchStart + batchSize, pageNumbers.length);
-      for (let pageIndex = batchStart; pageIndex < batchEnd; pageIndex += 1) {
+      for (const pageNumber of batches[index]) {
         if (taskId !== currentPdfTask) return;
-        const pageNumber = pageNumbers[pageIndex];
         const page = await pdf.getPage(pageNumber);
         const textContent = await page.getTextContent();
         const text = textContent.items
@@ -1319,34 +1394,85 @@ elements["pdf-input"].addEventListener("change", async (event) => {
         canvas.width = Math.ceil(viewport.width);
         canvas.height = Math.ceil(viewport.height);
         const context = canvas.getContext("2d");
-        await page.render({ canvas, canvasContext: context, viewport }).promise;
-        const image = canvas.toDataURL("image/jpeg", 0.84);
-        canvas.width = 0;
-        canvas.height = 0;
-        pageBatch.push({ page: pageNumber, text, image });
-        const prepared = pageIndex + 1;
-        elements["import-progress-bar"].style.width = `${Math.round((prepared / pageNumbers.length) * 35)}%`;
-        setImportStatus(`正在准备页面图片… ${prepared}/${pageNumbers.length} 页`);
+        if (!context) throw new Error(`第 ${pageNumber} 页无法创建图片渲染上下文。`);
+        try {
+          await page.render({ canvas, canvasContext: context, viewport }).promise;
+          const image = canvas.toDataURL("image/jpeg", 0.84);
+          pageBatch.push({ page: pageNumber, text, image });
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+        preparedPages += 1;
+        updateProgress();
       }
       if (taskId !== currentPdfTask) return;
-      const progress = 35 + Math.round(((index + 1) / batchCount) * 60);
-      elements["import-progress-bar"].style.width = `${progress}%`;
-      setImportStatus(`视觉 AI 正在识别词汇、例句和语法… 第 ${index + 1}/${batchCount} 批`);
-      const result = await api("/api/parse", { pages: pageBatch });
-      extracted.items.push(...result.items);
-      extracted.examples.push(...(result.examples || []));
-      extracted.grammar.push(...(result.grammar || []));
+      const result = await api(`/api/parse/jobs/${job.jobId}/batches`, { index, pages: pageBatch });
+      uploadedBatches += 1;
+      updateProgress();
+      return result;
+    }, () => taskId === currentPdfTask);
+    if (taskId !== currentPdfTask) {
+      stopPolling = true;
+      stopActiveParseJobPolling = null;
+      return;
     }
-    if (taskId !== currentPdfTask) return;
+    await api(`/api/parse/jobs/${job.jobId}/finish`, {});
+    const jobStatus = await pollPromise;
+    stopPolling = true;
+    stopActiveParseJobPolling = null;
+    if (taskId !== currentPdfTask || !jobStatus) return;
+    activeParseJobId = "";
+    await api(`/api/parse/jobs/${job.jobId}`, undefined, "DELETE");
+    const extracted = { items: [], examples: [], grammar: [] };
+    const failedBatches = uploadResults.flatMap((batchResult, index) =>
+      batchResult?.error ? [{ index, pages: batches[index], error: batchResult.error }] : []);
+    for (const batchResult of jobStatus.results || []) {
+      if (batchResult.error) {
+        failedBatches.push({ index: batchResult.index, pages: batches[batchResult.index], error: new Error(batchResult.error) });
+        continue;
+      }
+      extracted.items.push(...batchResult.result.items);
+      extracted.examples.push(...(batchResult.result.examples || []));
+      extracted.grammar.push(...(batchResult.result.grammar || []));
+    }
     elements["import-progress-bar"].style.width = "100%";
-    renderReview(extracted.items.map((item) => ({ ...item, book: importingBook })), [
-      ...extracted.examples.map((item) => ({ ...item, book: importingBook })),
-      ...extracted.grammar.map((item) => ({ ...item, book: importingBook })),
-    ]);
-    setImportStatus(`提取完成：${extracted.items.length} 个词条、${extracted.examples.length} 个例句、${extracted.grammar.length} 个语法点。请核对后选择导入。`);
+    const successfulBatchCount = batchCount - failedBatches.length;
+    if (successfulBatchCount > 0) {
+      renderReview(extracted.items.map((item) => ({ ...item, book: importingBook })), [
+        ...extracted.examples.map((item) => ({ ...item, book: importingBook })),
+        ...extracted.grammar.map((item) => ({ ...item, book: importingBook })),
+      ]);
+    }
+    if (failedBatches.length > 0) {
+      const failedPages = failedBatches.flatMap((batch) => batch.pages);
+      const pageRanges = [];
+      for (const page of failedPages) {
+        const range = pageRanges[pageRanges.length - 1];
+        if (range && page === range[1] + 1) range[1] = page;
+        else pageRanges.push([page, page]);
+      }
+      const formattedRanges = pageRanges.map(([first, last]) => first === last ? `${first}` : `${first}-${last}`).join(", ");
+      const firstError = failedBatches[0].error?.message || String(failedBatches[0].error);
+      setImportStatus(
+        `部分识别完成：${successfulBatchCount}/${batchCount} 批成功。失败页码：${formattedRanges}。错误：${firstError}。成功批次结果已保留；可重新选择相同 PDF 并填写失败页码范围重试。`,
+        true,
+      );
+    } else {
+      setImportStatus(`提取完成：${extracted.items.length} 个词条、${extracted.examples.length} 个例句、${extracted.grammar.length} 个语法点。请核对后选择导入。`);
+    }
   } catch (error) {
-    setImportStatus(error.message, true);
-    elements["import-progress"].hidden = true;
+    if (activeParseJobId === parseJobId) {
+      stopActiveParseJobPolling?.();
+      stopActiveParseJobPolling = null;
+      const jobId = activeParseJobId;
+      activeParseJobId = "";
+      void api(`/api/parse/jobs/${jobId}`, undefined, "DELETE").catch((cleanupError) => console.error("清理 PDF 识别任务失败：", cleanupError));
+    }
+    if (taskId === currentPdfTask) {
+      setImportStatus(error.message, true);
+      elements["import-progress"].hidden = true;
+    }
   }
 });
 

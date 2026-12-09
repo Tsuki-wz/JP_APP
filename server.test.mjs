@@ -21,6 +21,7 @@ import { dueWords, matchesStudyAnswer, nextIntervalDays, normalizeJapaneseWord, 
 import { parseCsvRows, parseVocabularyCsv } from "./public/csv.mjs";
 import { dailyStudyStats, recordWritingAnswer, vocabularyProgress, weakVocabularyCount, writingAnswerAccuracy } from "./public/stats.mjs";
 import { mergeLessonMaterials, mergeVocabulary } from "./public/backup.mjs";
+import { runBatchWorkers } from "./public/batch-queue.mjs";
 
 test("normalizes OpenAI SDK base URLs with or without a v1 suffix", () => {
   assert.equal(openAIBaseUrl("https://api.example.com"), "https://api.example.com/v1");
@@ -384,6 +385,45 @@ test("builds a due review queue across all books and sorts by due time", () => {
   assert.deepEqual(words.map((word) => word.id), ["future", "overdue", "new", "due-now"]);
 });
 
+test("runs PDF batches with the configured concurrency and preserves batch order", async () => {
+  let activeWorkers = 0;
+  let peakWorkers = 0;
+  const results = await runBatchWorkers(7, 3, async (index) => {
+    activeWorkers += 1;
+    peakWorkers = Math.max(peakWorkers, activeWorkers);
+    await new Promise((resolve) => setTimeout(resolve, (7 - index) * 2));
+    activeWorkers -= 1;
+    return index * 2;
+  });
+
+  assert.equal(peakWorkers, 3);
+  assert.deepEqual(results.map((result) => result.value), [0, 2, 4, 6, 8, 10, 12]);
+
+  let uncappedPeak = 0;
+  let activeUncappedWorkers = 0;
+  await runBatchWorkers(7, 100, async () => {
+    activeUncappedWorkers += 1;
+    uncappedPeak = Math.max(uncappedPeak, activeUncappedWorkers);
+    await Promise.resolve();
+    activeUncappedWorkers -= 1;
+  });
+  assert.equal(uncappedPeak, 7);
+});
+
+test("continues processing PDF batches after one batch fails", async () => {
+  const processed = [];
+  const results = await runBatchWorkers(5, 2, async (index) => {
+    processed.push(index);
+    if (index === 1) throw new Error("temporary failure");
+    return index;
+  });
+
+  assert.deepEqual(processed.sort(), [0, 1, 2, 3, 4]);
+  assert.deepEqual(results.map((result) => result.value ?? result.error.message), [
+    0, "temporary failure", 2, 3, 4,
+  ]);
+});
+
 test("serves the app and supports Chat Completions, Responses, and Anthropic Messages SDKs", async (t) => {
   const assistantJson = JSON.stringify({
     items: [
@@ -396,11 +436,19 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   const received = [];
   const transientFailures = new Map();
   const timeoutFailures = new Map();
+  let activeBatchParallelRequests = 0;
+  let peakBatchParallelRequests = 0;
   const upstream = (await import("node:http")).createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
     const requestBody = JSON.parse(body);
     received.push({ url: request.url, headers: request.headers, body: requestBody });
+    if (requestBody.model === "batch-parallel") {
+      activeBatchParallelRequests += 1;
+      peakBatchParallelRequests = Math.max(peakBatchParallelRequests, activeBatchParallelRequests);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      activeBatchParallelRequests -= 1;
+    }
     if (requestBody.model === "retry-once") {
       const attempts = (transientFailures.get(requestBody.model) || 0) + 1;
       transientFailures.set(requestBody.model, attempts);
@@ -422,6 +470,11 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     if (request.url === "/v1/responses" && received.at(-1).body.model === "responses-image-rejected") {
       response.writeHead(400, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: { message: "Model 'test-model' does not support image inputs." } }));
+      return;
+    }
+    if (requestBody.model === "batch-failure" && body.includes("ZmFpbA==")) {
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Rejected test batch." } }));
       return;
     }
     response.writeHead(200, { "content-type": "application/json" });
@@ -479,7 +532,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   assert.equal(initialSettingsBody.reasoningEffort, "default");
   const settingsPage = await fetch(`${appUrl}/`);
   assert.match(await settingsPage.text(), /id="api-reasoning-effort"/);
-  for (const path of ["/", "/app.js", "/page-range.mjs", "/library.mjs", "/review.mjs", "/quiz.mjs", "/csv.mjs", "/stats.mjs", "/backup.mjs", "/vendor/pdf.mjs", "/vendor/pdf.worker.mjs"]) {
+  for (const path of ["/", "/app.js", "/batch-queue.mjs", "/page-range.mjs", "/library.mjs", "/review.mjs", "/quiz.mjs", "/csv.mjs", "/stats.mjs", "/backup.mjs", "/vendor/pdf.mjs", "/vendor/pdf.worker.mjs"]) {
     const response = await fetch(`${appUrl}${path}`);
     assert.equal(response.status, 200, path);
     await response.arrayBuffer();
@@ -549,6 +602,80 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
       assert.equal(requestBody.messages[0].content.some((part) => part.type === "image" && part.source.data === "Zm9v"), true);
     }
   }
+  const parallelSettings = await fetch(`${appUrl}/api/settings`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      apiType: "chat_completions", baseUrl: upstreamUrl, model: "batch-parallel", apiKey: "", reasoningEffort: "default",
+    }),
+  });
+  assert.equal(parallelSettings.status, 200);
+  const createdJob = await fetch(`${appUrl}/api/parse/jobs`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ totalBatches: 5, concurrency: 3 }),
+  });
+  assert.equal(createdJob.status, 201);
+  const { jobId } = await createdJob.json();
+  const batchUploads = await Promise.all(Array.from({ length: 5 }, (_, index) => fetch(`${appUrl}/api/parse/jobs/${jobId}/batches`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ index, pages: [{ page: index + 1, image: "data:image/jpeg;base64,Zm9v" }] }),
+  })));
+  assert.ok(batchUploads.every((response) => response.status === 202));
+  const finalizedJob = await fetch(`${appUrl}/api/parse/jobs/${jobId}/finish`, { method: "POST" });
+  assert.equal(finalizedJob.status, 200);
+  let jobStatus = await finalizedJob.json();
+  while (!jobStatus.complete) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const statusResponse = await fetch(`${appUrl}/api/parse/jobs/${jobId}`);
+    assert.equal(statusResponse.status, 200);
+    jobStatus = await statusResponse.json();
+  }
+  assert.equal(peakBatchParallelRequests, 3);
+  assert.equal(jobStatus.completedBatches, 5);
+  assert.equal(jobStatus.failedBatches, 0);
+  assert.deepEqual(jobStatus.results.map((result) => result.index), [0, 1, 2, 3, 4]);
+  const deletedJob = await fetch(`${appUrl}/api/parse/jobs/${jobId}`, { method: "DELETE" });
+  assert.equal(deletedJob.status, 200);
+  assert.equal((await fetch(`${appUrl}/api/parse/jobs/${jobId}`)).status, 404);
+
+  const failureSettings = await fetch(`${appUrl}/api/settings`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      apiType: "chat_completions", baseUrl: upstreamUrl, model: "batch-failure", apiKey: "", reasoningEffort: "default",
+    }),
+  });
+  assert.equal(failureSettings.status, 200);
+  const partialJobResponse = await fetch(`${appUrl}/api/parse/jobs`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ totalBatches: 2, concurrency: 2 }),
+  });
+  const { jobId: partialJobId } = await partialJobResponse.json();
+  const partialUploads = await Promise.all([
+    { index: 0, image: "data:image/jpeg;base64,Zm9v" },
+    { index: 1, image: "data:image/jpeg;base64,ZmFpbA==" },
+  ].map(({ index, image }) => fetch(`${appUrl}/api/parse/jobs/${partialJobId}/batches`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ index, pages: [{ page: index + 1, image }] }),
+  })));
+  assert.ok(partialUploads.every((response) => response.status === 202));
+  const partialFinishResponse = await fetch(`${appUrl}/api/parse/jobs/${partialJobId}/finish`, { method: "POST" });
+  let partialStatus = await partialFinishResponse.json();
+  while (!partialStatus.complete) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    partialStatus = await (await fetch(`${appUrl}/api/parse/jobs/${partialJobId}`)).json();
+  }
+  assert.equal(partialStatus.completedBatches, 2);
+  assert.equal(partialStatus.failedBatches, 1);
+  assert.equal(partialStatus.results[0].index, 0);
+  assert.equal(partialStatus.results[1].index, 1);
+  assert.match(partialStatus.results[1].error, /Rejected test batch/);
+  await fetch(`${appUrl}/api/parse/jobs/${partialJobId}`, { method: "DELETE" });
+
   const retrySettings = await fetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },

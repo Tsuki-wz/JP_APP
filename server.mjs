@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
@@ -112,7 +113,7 @@ function anthropicContent(prompt, pages) {
   return content;
 }
 
-async function requestAssistantTextOnce(settings, prompt, pages) {
+async function requestAssistantTextOnce(settings, prompt, pages, signal) {
   if (settings.apiType === "messages") {
     const client = new Anthropic({
       apiKey: settings.apiKey,
@@ -127,7 +128,7 @@ async function requestAssistantTextOnce(settings, prompt, pages) {
         ? { output_config: { effort: settings.reasoningEffort } }
         : {}),
       messages: [{ role: "user", content: anthropicContent(prompt, pages) }],
-    });
+    }, { signal });
     return responseText(result.content);
   }
 
@@ -144,7 +145,7 @@ async function requestAssistantTextOnce(settings, prompt, pages) {
         ? { reasoning: { effort: settings.reasoningEffort } }
         : {}),
       input: [{ role: "user", content: openAIContent(prompt, pages, true) }],
-    });
+    }, { signal });
     return result.output_text || responseText((result.output || []).flatMap((item) => item.content || []));
   }
   const result = await client.chat.completions.create({
@@ -154,7 +155,7 @@ async function requestAssistantTextOnce(settings, prompt, pages) {
     ...(settings.reasoningEffort && settings.reasoningEffort !== "default"
       ? { reasoning_effort: settings.reasoningEffort }
       : {}),
-  });
+  }, { signal });
   return responseText(result.choices[0]?.message?.content);
 }
 
@@ -166,10 +167,10 @@ function isTransientAIError(error) {
   return ["APIConnectionError", "APIConnectionTimeoutError", "TimeoutError"].includes(error.name);
 }
 
-async function requestAssistantText(settings, prompt, pages) {
+async function requestAssistantText(settings, prompt, pages, signal) {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await requestAssistantTextOnce(settings, prompt, pages);
+      return await requestAssistantTextOnce(settings, prompt, pages, signal);
     } catch (error) {
       if (attempt >= 2 || !isTransientAIError(error)) throw error;
       await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
@@ -375,6 +376,93 @@ function sendJson(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
+function parseBatchError(pages) {
+  if (!Array.isArray(pages) || pages.length === 0 || pages.length > 10) {
+    return "每次请提供 1 到 10 页 PDF 页面";
+  }
+  let textSize = 0;
+  for (const page of pages) {
+    const pageNumber = Number(page?.page);
+    if (!Number.isInteger(pageNumber) || pageNumber < 1) return "页码格式不正确";
+    const pageText = String(page.text || "").slice(0, 15_000);
+    if (pageText) textSize += pageText.length;
+    if (page.image) {
+      const image = String(page.image);
+      if (image.length > 5_000_000 || !pageImage(page)) return "页面图片格式不正确或图片过大";
+    }
+    if (!pageText && !page.image) return "页面中没有可识别的文字或图片";
+  }
+  if (textSize > 60_000) return "本批次文本过长，请减少每批页数";
+  return "";
+}
+
+async function parsePageBatch(aiSettings, pages, signal) {
+  const content = await requestAssistantText(aiSettings, aiSettings.prompt, pages, signal);
+  if (!content) throw new Error("AI 服务没有返回可识别的内容");
+  const parsed = parseJsonContent(content);
+  if (!Array.isArray(parsed.items)) throw new Error("AI 返回的数据格式不正确");
+  const pageNumbers = pages.map((page) => Number(page.page));
+  return {
+    items: filterVocabularyItems(parsed.items, pageNumbers),
+    examples: filterLessonExamples(parsed.examples, pageNumbers),
+    grammar: filterGrammarItems(parsed.grammar, pageNumbers),
+  };
+}
+
+function parseJobIsComplete(job) {
+  return job.finalized && job.active === 0 && job.queue.length === 0;
+}
+
+function parseJobSnapshot(job) {
+  const complete = parseJobIsComplete(job);
+  return {
+    jobId: job.id,
+    totalBatches: job.totalBatches,
+    receivedBatches: job.received.size,
+    active: job.active,
+    completedBatches: job.completed,
+    failedBatches: job.failures,
+    complete,
+    ...(complete
+      ? { results: [...job.results.entries()].map(([index, result]) => ({ index, ...result })).sort((a, b) => a.index - b.index) }
+      : {}),
+  };
+}
+
+function startParseJobWorkers(job) {
+  const concurrency = Math.min(job.concurrency, job.totalBatches);
+  while (!job.cancelled && job.active < concurrency && job.queue.length > 0) {
+    const batch = job.queue.shift();
+    const controller = new AbortController();
+    job.active += 1;
+    job.controllers.set(batch.index, controller);
+    void (async () => {
+      try {
+        const result = await parsePageBatch(job.settings, batch.pages, controller.signal);
+        if (!job.cancelled) job.results.set(batch.index, { result });
+      } catch (error) {
+        if (!job.cancelled) {
+          job.results.set(batch.index, { error: clientErrorMessage(error, job.settings.apiType) });
+          job.failures += 1;
+        }
+      } finally {
+        job.controllers.delete(batch.index);
+        job.active -= 1;
+        job.completed += 1;
+        startParseJobWorkers(job);
+      }
+    })();
+  }
+}
+
+function cancelParseJob(job) {
+  if (job.cleanupTimer) clearTimeout(job.cleanupTimer);
+  job.cancelled = true;
+  job.queue.length = 0;
+  for (const controller of job.controllers.values()) controller.abort();
+  job.controllers.clear();
+}
+
 function requestHostname(request) {
   const host = String(request.headers.host || "").toLowerCase();
   return host.startsWith("[") ? host.slice(1, host.indexOf("]")) : host.replace(/:\d+$/, "");
@@ -392,7 +480,7 @@ function canManageAiSettings(request, adminEmail, accessAuthenticationEnabled) {
   );
 }
 
-async function handleApi(request, response, pathname, settingsStore, vocabularyStore, adminEmail, accessAuthenticationEnabled) {
+async function handleApi(request, response, pathname, settingsStore, vocabularyStore, parseJobs, adminEmail, accessAuthenticationEnabled) {
   if (request.method === "GET" && pathname === "/api/words") {
     sendJson(response, 200, { words: vocabularyStore.getWords() });
     return;
@@ -531,6 +619,102 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
     return;
   }
 
+  if (request.method === "POST" && pathname === "/api/parse/jobs") {
+    const aiSettings = settingsStore.get();
+    if (!aiSettings) {
+      sendJson(response, 400, { error: "请先配置在线 AI 服务" });
+      return;
+    }
+    const body = await readJson(request);
+    const totalBatches = Number(body.totalBatches);
+    const concurrency = Number(body.concurrency);
+    if (!Number.isSafeInteger(totalBatches) || totalBatches < 1
+      || !Number.isFinite(concurrency) || !Number.isInteger(concurrency) || concurrency < 1) {
+      sendJson(response, 400, { error: "批次数和并行数必须是正整数" });
+      return;
+    }
+    const id = randomUUID();
+    const job = {
+      id,
+      settings: aiSettings,
+      totalBatches,
+      concurrency,
+      received: new Set(),
+      queue: [],
+      results: new Map(),
+      controllers: new Map(),
+      active: 0,
+      completed: 0,
+      failures: 0,
+      finalized: false,
+      cancelled: false,
+      cleanupTimer: null,
+    };
+    job.cleanupTimer = setTimeout(() => {
+      cancelParseJob(job);
+      parseJobs.delete(id);
+    }, 30 * 60 * 1000);
+    job.cleanupTimer.unref();
+    parseJobs.set(id, job);
+    sendJson(response, 201, { jobId: id });
+    return;
+  }
+
+  const parseJobMatch = /^\/api\/parse\/jobs\/([0-9a-f-]+)(?:\/(batches|finish))?$/.exec(pathname);
+  if (parseJobMatch) {
+    const [, id, action] = parseJobMatch;
+    const job = parseJobs.get(id);
+    if (!job) {
+      sendJson(response, 404, { error: "PDF 识别任务不存在或已清理" });
+      return;
+    }
+    if (request.method === "GET" && !action) {
+      sendJson(response, 200, parseJobSnapshot(job));
+      return;
+    }
+    if (request.method === "DELETE" && !action) {
+      cancelParseJob(job);
+      parseJobs.delete(id);
+      sendJson(response, 200, { cancelled: true });
+      return;
+    }
+    if (request.method === "POST" && action === "batches") {
+      if (job.finalized || job.cancelled) {
+        sendJson(response, 409, { error: "PDF 识别任务已结束" });
+        return;
+      }
+      const body = await readJson(request);
+      const index = Number(body.index);
+      const pages = body.pages;
+      if (!Number.isSafeInteger(index) || index < 0 || index >= job.totalBatches) {
+        sendJson(response, 400, { error: "批次序号无效" });
+        return;
+      }
+      const validationError = parseBatchError(pages);
+      if (validationError) {
+        sendJson(response, 400, { error: validationError });
+        return;
+      }
+      if (job.received.has(index)) {
+        sendJson(response, 409, { error: "该批次已提交" });
+        return;
+      }
+      job.received.add(index);
+      job.queue.push({ index, pages });
+      startParseJobWorkers(job);
+      sendJson(response, 202, { accepted: true, receivedBatches: job.received.size });
+      return;
+    }
+    if (request.method === "POST" && action === "finish") {
+      job.finalized = true;
+      startParseJobWorkers(job);
+      sendJson(response, 200, parseJobSnapshot(job));
+      return;
+    }
+    sendJson(response, 405, { error: "任务操作不支持" });
+    return;
+  }
+
   if (request.method === "POST" && pathname === "/api/parse") {
     const aiSettings = settingsStore.get();
     if (!aiSettings) {
@@ -538,56 +722,15 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
       return;
     }
     const body = await readJson(request);
-    const pages = Array.isArray(body.pages) ? body.pages : [];
-    if (pages.length === 0 || pages.length > 10) {
-      sendJson(response, 400, { error: "每次请提供 1 到 10 页 PDF 页面" });
-      return;
-    }
-    let textSize = 0;
-    for (const page of pages) {
-      const pageNumber = Number(page.page);
-      if (!Number.isInteger(pageNumber) || pageNumber < 1) {
-        sendJson(response, 400, { error: "页码格式不正确" });
-        return;
-      }
-      const pageText = String(page.text || "").slice(0, 15_000);
-      if (pageText) {
-        textSize += pageText.length;
-      }
-      if (page.image) {
-        const image = String(page.image);
-        if (image.length > 5_000_000 || !pageImage(page)) {
-          sendJson(response, 400, { error: "页面图片格式不正确或图片过大" });
-          return;
-        }
-      }
-      if (!pageText && !page.image) {
-        sendJson(response, 400, { error: "页面中没有可识别的文字或图片" });
-        return;
-      }
-    }
-    if (textSize > 60_000) {
-      sendJson(response, 400, { error: "本批次文本过长，请减少每批页数" });
+    const pages = body.pages;
+    const validationError = parseBatchError(pages);
+    if (validationError) {
+      sendJson(response, 400, { error: validationError });
       return;
     }
 
     try {
-      const content = await requestAssistantText(aiSettings, aiSettings.prompt, pages);
-      if (!content) {
-        sendJson(response, 502, { error: "AI 服务没有返回可识别的内容" });
-        return;
-      }
-      const parsed = parseJsonContent(content);
-      if (!Array.isArray(parsed.items)) {
-        sendJson(response, 502, { error: "AI 返回的数据格式不正确" });
-        return;
-      }
-      const pageNumbers = pages.map((page) => Number(page.page));
-      sendJson(response, 200, {
-        items: filterVocabularyItems(parsed.items, pageNumbers),
-        examples: filterLessonExamples(parsed.examples, pageNumbers),
-        grammar: filterGrammarItems(parsed.grammar, pageNumbers),
-      });
+      sendJson(response, 200, await parsePageBatch(aiSettings, pages));
     } catch (error) {
       sendJson(response, 502, {
         error: clientErrorMessage(error, aiSettings.apiType),
@@ -637,6 +780,7 @@ export function createAppServer({
   accessAuthenticationEnabled = process.env.CLOUDFLARE_ACCESS_ENABLED === "true",
 } = {}) {
   const vocabularyStore = new VocabularyStore(databasePath);
+  const parseJobs = new Map();
   const storedAiSettings = vocabularyStore.getAppSetting("ai_settings");
   let aiSettings = storedAiSettings === null
     ? loadAiSettings(settingsPath)
@@ -659,7 +803,7 @@ export function createAppServer({
     const url = new URL(request.url, "http://localhost");
     try {
       if (url.pathname.startsWith("/api/")) {
-        await handleApi(request, response, url.pathname, settingsStore, vocabularyStore, adminEmail, accessAuthenticationEnabled);
+        await handleApi(request, response, url.pathname, settingsStore, vocabularyStore, parseJobs, adminEmail, accessAuthenticationEnabled);
       } else {
         await serveStatic(response, url.pathname);
       }
@@ -667,7 +811,11 @@ export function createAppServer({
       sendJson(response, 500, { error: error.message || "请求处理失败" });
     }
   });
-  server.on("close", () => vocabularyStore.close());
+  server.on("close", () => {
+    for (const job of parseJobs.values()) cancelParseJob(job);
+    parseJobs.clear();
+    vocabularyStore.close();
+  });
   return server;
 }
 
