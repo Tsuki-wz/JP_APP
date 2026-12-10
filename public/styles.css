@@ -165,7 +165,7 @@ body[data-auth="locked"] .app-shell > :not(header):not(#auth-panel):not(#setting
 .material-japanese { margin: 12px 0 4px; font-size: 21px; }
 .material-reading, .material-meaning, .material-explanation { color: var(--muted); }
 .material-pattern { margin: 12px 0 4px; font-size: 20px; }
-.material-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.material-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .material-actions .button { min-width: 75px; }
 .welcome-state { display: grid; min-height: 315px; place-content: center; justify-items: center; color: var(--muted); text-align: center; }
 .book-mark { display: grid; width: 72px; height: 72px; margin-bottom: 16px; place-items: center; border-radius: 24px 24px 24px 8px; background: #f7e9dc; color: #b66b3c; font-size: 32px; }

@@ -534,6 +534,9 @@ function renderLessonQuiz() {
     <div class="flashcard writing-prompt quiz-question">
       <p class="card-hint">${quizState.direction === "cn_to_jp" ? "根据中文写出日语词条" : "根据日语词条写出中文释义"}</p>
       <p class="${quizState.direction === "cn_to_jp" ? "meaning" : "word"}">${escapeHtml(prompt)}</p>
+      ${hasSpeechSynthesis() && (quizState.direction === "jp_to_cn" || result)
+        ? `<button class="button button-quiet" id="play-quiz-japanese" type="button" aria-label="朗读日语单词">🔊 播放日语</button>`
+        : ""}
     </div>
     ${result
       ? `<p class="writing-feedback ${result.correct ? "success-text" : "error-text"}">${result.correct ? "回答正确。" : `回答错误。正确答案：${escapeHtml(quizState.direction === "cn_to_jp" ? word.word : word.meaning)}`}</p>
@@ -561,6 +564,7 @@ function renderLessonQuiz() {
       renderStudy();
     });
   }
+  document.getElementById("play-quiz-japanese")?.addEventListener("click", () => speakJapanese(word.reading || word.word));
   document.getElementById("next-quiz-question")?.addEventListener("click", () => {
     quizState.index += 1;
     if (quizState.index >= quizState.questionIds.length) finishLessonQuiz();
@@ -818,7 +822,7 @@ function renderLessonContent() {
         <p class="material-japanese" lang="ja">${escapeHtml(material.japanese)}</p>
         ${material.reading ? `<p class="material-reading">${escapeHtml(material.reading)}</p>` : ""}
         <p class="material-meaning">${escapeHtml(material.meaning)}</p>
-        <div class="material-actions"><button class="button button-quiet" data-edit-material="${escapeHtml(material.id)}" type="button">编辑</button><button class="button button-delete" data-delete-material="${escapeHtml(material.id)}" type="button">删除</button></div>
+        <div class="material-actions">${hasSpeechSynthesis() && material.japanese ? `<button class="button button-quiet" data-speak-material="${escapeHtml(material.id)}" type="button" aria-label="朗读例句">🔊 朗读例句</button>` : ""}<button class="button button-quiet" data-edit-material="${escapeHtml(material.id)}" type="button">编辑</button><button class="button button-delete" data-delete-material="${escapeHtml(material.id)}" type="button">删除</button></div>
       </article>`
     : `<article class="lesson-material-card">
         <div class="lesson-material-heading"><span class="material-kind">语法</span>${material.page ? `<span class="material-page">第 ${material.page} 页</span>` : ""}</div>
@@ -826,12 +830,19 @@ function renderLessonContent() {
         <p class="material-meaning">${escapeHtml(material.meaning)}</p>
         ${material.formation ? `<p><strong>接续：</strong>${escapeHtml(material.formation)}</p>` : ""}
         ${material.explanation ? `<p class="material-explanation">${escapeHtml(material.explanation)}</p>` : ""}
-        <div class="material-actions"><button class="button button-quiet" data-edit-material="${escapeHtml(material.id)}" type="button">编辑</button><button class="button button-delete" data-delete-material="${escapeHtml(material.id)}" type="button">删除</button></div>
+        <div class="material-actions">${hasSpeechSynthesis() && material.pattern ? `<button class="button button-quiet" data-speak-material="${escapeHtml(material.id)}" type="button" aria-label="朗读日语句型">🔊 朗读句型</button>` : ""}<button class="button button-quiet" data-edit-material="${escapeHtml(material.id)}" type="button">编辑</button><button class="button button-delete" data-delete-material="${escapeHtml(material.id)}" type="button">删除</button></div>
       </article>`).join("");
   elements["study-content"].innerHTML = `
     <div class="lesson-material-toolbar"><p class="muted">${escapeHtml(activeBook)} · ${escapeHtml(activeLesson)}</p><button class="button button-primary" id="add-lesson-material" type="button">＋ 添加例句或语法</button></div>
     ${cards ? `<div class="lesson-material-list">${cards}</div>` : `<div class="welcome-state"><div class="book-mark">文</div><p>本课还没有例句或语法点。可以继续导入 PDF，或手动添加资料。</p></div>`}`;
   document.getElementById("add-lesson-material").addEventListener("click", () => renderLessonMaterialEditor());
+  elements["study-content"].querySelectorAll("[data-speak-material]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const material = materials.find((item) => item.id === button.dataset.speakMaterial);
+      const text = material?.kind === "example" ? material.japanese : material?.pattern;
+      if (text) speakJapanese(text);
+    });
+  });
   elements["study-content"].querySelectorAll("[data-edit-material]").forEach((button) => {
     button.addEventListener("click", () => {
       const material = lessonMaterials.find((item) => item.id === button.dataset.editMaterial);

@@ -29,6 +29,13 @@ test("normalizes OpenAI SDK base URLs with or without a v1 suffix", () => {
   assert.equal(openAIBaseUrl("https://api.example.com/v1/"), "https://api.example.com/v1");
 });
 
+test("default extraction prompt preserves Japanese lesson headings verbatim", () => {
+  assert.match(DEFAULT_EXTRACTION_PROMPT, /“課”/);
+  assert.match(DEFAULT_EXTRACTION_PROMPT, /不能翻译或改写成中文“课”/);
+  assert.match(DEFAULT_EXTRACTION_PROMPT, /"lesson":"第1課"/);
+  assert.match(DEFAULT_EXTRACTION_PROMPT, /无法从当前页面确认课次时填“未分類”/);
+});
+
 test("limits AI settings details and updates to the configured Cloudflare Access admin", async (t) => {
   const dataDir = await mkdtemp(join(tmpdir(), "japanese-vocabulary-admin-"));
   const app = createAppServer({
