@@ -21,6 +21,27 @@ function extractProgress(word) {
   return found ? progress : null;
 }
 
+// AI extraction mixes Japanese kanji and simplified Chinese in lesson labels
+// (第11課 vs 第11课, 未分類 vs 未分类), which would split one lesson into several.
+const LESSON_KANJI_MAP = {
+  "課": "课", "類": "类", "復": "复", "習": "习", "単": "单", "応": "应",
+  "読": "读", "変": "变", "実": "实", "総": "总", "題": "题", "語": "语",
+  "義": "义", "達": "达",
+};
+
+export function normalizeLessonName(name) {
+  const text = String(name || "")
+    .replace(/[\uFF10-\uFF19]/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xFF10 + 0x30))
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return "未分类";
+  return [...text].map((character) => LESSON_KANJI_MAP[character] ?? character).join("");
+}
+
+function normalizeBookName(name) {
+  return String(name || "").replace(/\s+/g, " ").trim();
+}
+
 export class VocabularyStore {
   constructor(databasePath) {
     mkdirSync(dirname(databasePath), { recursive: true });
@@ -152,6 +173,29 @@ export class VocabularyStore {
         if (progress) this.insertProgress.run(userId, id, JSON.stringify(progress));
       }
     });
+    this.updateWordNames = this.database.prepare("UPDATE words SET book = ?, lesson = ?, data = ? WHERE id = ?");
+    this.updateMaterialNames = this.database.prepare("UPDATE lesson_materials SET book = ?, lesson = ?, data = ? WHERE id = ?");
+    this.normalizeNamesTransaction = this.database.transaction(() => {
+      for (const row of this.database.prepare("SELECT id, book, lesson, data FROM words").all()) {
+        const book = normalizeBookName(row.book);
+        const lesson = normalizeLessonName(row.lesson);
+        if (book === row.book && lesson === row.lesson) continue;
+        const data = JSON.parse(row.data);
+        data.book = book;
+        data.lesson = lesson;
+        this.updateWordNames.run(book, lesson, JSON.stringify(data), row.id);
+      }
+      for (const row of this.database.prepare("SELECT id, book, lesson, data FROM lesson_materials").all()) {
+        const book = normalizeBookName(row.book);
+        const lesson = normalizeLessonName(row.lesson);
+        if (book === row.book && lesson === row.lesson) continue;
+        const data = JSON.parse(row.data);
+        data.book = book;
+        data.lesson = lesson;
+        this.updateMaterialNames.run(book, lesson, JSON.stringify(data), row.id);
+      }
+    });
+    this.normalizeNamesTransaction();
   }
 
   getWords() {
@@ -327,6 +371,8 @@ export function validateVocabulary(words) {
     }
     if (ids.has(word.id)) throw new Error("词库中存在重复的词条 ID");
     ids.add(word.id);
+    word.book = normalizeBookName(word.book);
+    word.lesson = normalizeLessonName(word.lesson);
   }
   return words;
 }
@@ -348,8 +394,8 @@ export function validateLessonMaterials(materials) {
     ids.add(id);
     const common = {
       id,
-      book: material.book.trim().slice(0, 100),
-      lesson: material.lesson.trim().slice(0, 40),
+      book: normalizeBookName(material.book).slice(0, 100),
+      lesson: normalizeLessonName(material.lesson).slice(0, 40),
       kind: material.kind,
       page: Number.isInteger(material.page) && material.page > 0 ? material.page : null,
     };

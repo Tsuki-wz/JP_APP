@@ -14,7 +14,7 @@ import {
   openAIBaseUrl,
   parseJsonContent,
 } from "./server.mjs";
-import { VocabularyStore } from "./storage.mjs";
+import { VocabularyStore, normalizeLessonName } from "./storage.mjs";
 import { selectedPages } from "./public/page-range.mjs";
 import { matchesQuizAnswer } from "./public/quiz.mjs";
 import { bookName, wordsForBook } from "./public/library.mjs";
@@ -1174,4 +1174,51 @@ test("lets logged-in users change their own password", async (t) => {
   assert.equal((await post("/api/auth/change-password", { oldPassword: "secret123", newPassword: "secret456" }, registered.cookie)).status, 200);
   assert.equal((await post("/api/auth/login", { username: "carol", password: "secret123" })).status, 401);
   assert.equal((await post("/api/auth/login", { username: "carol", password: "secret456" })).status, 200);
+});
+test("normalizes lesson label variants from AI output", () => {
+  assert.equal(normalizeLessonName("第11課"), "第11课");
+  assert.equal(normalizeLessonName("未分類"), "未分类");
+  assert.equal(normalizeLessonName("第２課"), "第2课");
+  assert.equal(normalizeLessonName("第20課  復習（下）"), "第20课 复习（下）");
+  assert.equal(normalizeLessonName("   "), "未分类");
+  assert.equal(normalizeLessonName(undefined), "未分类");
+});
+
+test("merges existing lesson name variants on startup and normalizes saved words", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "japanese-vocabulary-lesson-merge-"));
+  const databasePath = join(dataDir, "vocabulary.sqlite");
+  const seed = new VocabularyStore(databasePath);
+  seed.replaceLibrary(
+    [
+      { id: "a", book: "教材", lesson: "第1課", word: "一" },
+      { id: "b", book: "教材", lesson: "第1课", word: "二" },
+      { id: "c", book: "教材", lesson: "未分類", word: "三" },
+    ],
+    [{ id: "m1", book: "教材", lesson: "第1課", kind: "example", sentence: "一" }],
+  );
+  seed.close();
+  const app = createAppServer({ settingsPath: join(dataDir, "settings.json"), databasePath });
+  await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const appUrl = `http://127.0.0.1:${app.address().port}`;
+  const login = await fetch(`${appUrl}/api/auth/login`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "admin", password: "admin123" }),
+  });
+  const cookie = login.headers.getSetCookie()[0].split(";")[0];
+  const stored = (await (await fetch(`${appUrl}/api/words`, { headers: { cookie } })).json()).words;
+  assert.deepEqual(stored.map((word) => word.lesson), ["第1课", "第1课", "未分类"]);
+  const materials = (await (await fetch(`${appUrl}/api/lesson-materials`, { headers: { cookie } })).json()).lessonMaterials;
+  assert.equal(materials[0].lesson, "第1课");
+
+  const saved = await fetch(`${appUrl}/api/words`, {
+    method: "PUT", headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ words: [{ id: "d", book: "教材", lesson: "第２課 復習", word: "四" }] }),
+  });
+  assert.equal(saved.status, 200);
+  const afterSave = (await (await fetch(`${appUrl}/api/words`, { headers: { cookie } })).json()).words;
+  assert.equal(afterSave[0].lesson, "第2课 复习");
 });
