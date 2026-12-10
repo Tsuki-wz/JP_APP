@@ -36,7 +36,13 @@ export function normalizeLessonName(name) {
     .replace(/\s+/g, " ")
     .trim();
   if (!text) return "未分類";
-  return [...text].map((character) => LESSON_VARIANT_MAP[character] ?? character).join("");
+  const normalized = [...text].map((character) => LESSON_VARIANT_MAP[character] ?? character).join("");
+  const numberedLesson = normalized.match(/^第\s*(\d+)\s*課(?:\s+(.+))?$/);
+  if (!numberedLesson) return normalized;
+  const [, number, suffix] = numberedLesson;
+  return suffix && /^復習(?:（[^）]*）)?$/.test(suffix)
+    ? `第${number}課 ${suffix}`
+    : `第${number}課`;
 }
 
 function normalizeBookName(name) {

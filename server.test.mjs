@@ -29,11 +29,12 @@ test("normalizes OpenAI SDK base URLs with or without a v1 suffix", () => {
   assert.equal(openAIBaseUrl("https://api.example.com/v1/"), "https://api.example.com/v1");
 });
 
-test("default extraction prompt preserves Japanese lesson headings verbatim", () => {
-  assert.match(DEFAULT_EXTRACTION_PROMPT, /“課”/);
-  assert.match(DEFAULT_EXTRACTION_PROMPT, /不能翻译或改写成中文“课”/);
+test("default extraction prompt keeps course categories separate from chapter titles", () => {
+  assert.match(DEFAULT_EXTRACTION_PROMPT, /lesson 字段只填分类名，不填整句标题/);
+  assert.match(DEFAULT_EXTRACTION_PROMPT, /lesson 必须填“第11課”/);
+  assert.match(DEFAULT_EXTRACTION_PROMPT, /不能填标题全文/);
   assert.match(DEFAULT_EXTRACTION_PROMPT, /"lesson":"第1課"/);
-  assert.match(DEFAULT_EXTRACTION_PROMPT, /无法从当前页面确认课次时填“未分類”/);
+  assert.match(DEFAULT_EXTRACTION_PROMPT, /课号无法.*填“未分類”/);
 });
 
 test("limits AI settings details and updates to the configured Cloudflare Access admin", async (t) => {
@@ -1185,9 +1186,12 @@ test("lets logged-in users change their own password", async (t) => {
 test("normalizes lesson label variants to the textbook's Japanese kanji", () => {
   assert.equal(normalizeLessonName("第11課"), "第11課");
   assert.equal(normalizeLessonName("第11课"), "第11課");
+  assert.equal(normalizeLessonName("第11課 DB設計に合わせます"), "第11課");
+  assert.equal(normalizeLessonName("第7課 桌子上有资料"), "第7課");
   assert.equal(normalizeLessonName("未分类"), "未分類");
   assert.equal(normalizeLessonName("第２課"), "第2課");
   assert.equal(normalizeLessonName("第20课  复习（下）"), "第20課 復習（下）");
+  assert.equal(normalizeLessonName("第10課 復習（上）"), "第10課 復習（上）");
   assert.equal(normalizeLessonName("   "), "未分類");
   assert.equal(normalizeLessonName(undefined), "未分類");
 });
@@ -1201,6 +1205,7 @@ test("merges existing lesson name variants on startup and normalizes saved words
       { id: "a", book: "教材", lesson: "第1課", word: "一" },
       { id: "b", book: "教材", lesson: "第1课", word: "二" },
       { id: "c", book: "教材", lesson: "未分類", word: "三" },
+      { id: "d", book: "教材", lesson: "第1課 タイトル文字列", word: "四" },
     ],
     [{ id: "m1", book: "教材", lesson: "第1課", kind: "example", sentence: "一" }],
   );
@@ -1218,13 +1223,13 @@ test("merges existing lesson name variants on startup and normalizes saved words
   });
   const cookie = login.headers.getSetCookie()[0].split(";")[0];
   const stored = (await (await fetch(`${appUrl}/api/words`, { headers: { cookie } })).json()).words;
-  assert.deepEqual(stored.map((word) => word.lesson), ["第1課", "第1課", "未分類"]);
+  assert.deepEqual(stored.map((word) => word.lesson), ["第1課", "第1課", "未分類", "第1課"]);
   const materials = (await (await fetch(`${appUrl}/api/lesson-materials`, { headers: { cookie } })).json()).lessonMaterials;
   assert.equal(materials[0].lesson, "第1課");
 
   const saved = await fetch(`${appUrl}/api/words`, {
     method: "PUT", headers: { "content-type": "application/json", cookie },
-    body: JSON.stringify({ words: [{ id: "d", book: "教材", lesson: "第２课 复习", word: "四" }] }),
+    body: JSON.stringify({ words: [{ id: "e", book: "教材", lesson: "第２课 复习", word: "五" }] }),
   });
   assert.equal(saved.status, 200);
   const afterSave = (await (await fetch(`${appUrl}/api/words`, { headers: { cookie } })).json()).words;
