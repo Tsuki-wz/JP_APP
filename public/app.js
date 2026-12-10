@@ -150,7 +150,7 @@ elements["pdf-parallelism"].addEventListener("change", () => {
 });
 
 function materialLessonName(material) {
-  return String(material.lesson || "未分类").trim() || "未分类";
+  return String(material.lesson || "未分類").trim() || "未分類";
 }
 
 function materialsForLesson(book, lesson) {
@@ -330,7 +330,7 @@ function escapeHtml(value) {
 }
 
 function lessonName(word) {
-  return String(word.lesson || "未分类").trim() || "未分类";
+  return String(word.lesson || "未分類").trim() || "未分類";
 }
 
 function renderLibrary() {
@@ -1098,7 +1098,7 @@ function renderWordEditor(word, isNew = false) {
 }
 
 elements["add-word"].addEventListener("click", () => {
-  const lesson = activeLesson || "未分类";
+  const lesson = activeLesson || "未分類";
   renderWordEditor({
     id: crypto.randomUUID(),
     book: activeBook || "我的词库",
@@ -1719,7 +1719,7 @@ function renderReview(items, materials = []) {
       <td><input type="checkbox" data-field="selected" checked aria-label="选择导入"></td>
       <td>${item.sourceType === "context_vocabulary" ? "正文/例句" : "词汇表"}</td>
       <td><input data-field="book" value="${escapeHtml(item.book || importingBook)}"></td>
-      <td><input data-field="lesson" value="${escapeHtml(item.lesson || "未分类")}"></td>
+      <td><input data-field="lesson" value="${escapeHtml(item.lesson || "未分類")}"></td>
       <td><input data-field="word" value="${escapeHtml(item.word)}"></td>
       <td><input data-field="reading" value="${escapeHtml(item.reading)}"></td>
       <td><input data-field="meaning" value="${escapeHtml(item.meaning)}"></td>
@@ -1732,7 +1732,7 @@ function renderReview(items, materials = []) {
     <tr data-review-kind="example" data-row="${index}" data-page="${item.page || ""}">
       <td><input type="checkbox" data-field="selected" checked aria-label="选择导入"></td>
       <td><input data-field="book" value="${escapeHtml(item.book || importingBook)}"></td>
-      <td><input data-field="lesson" value="${escapeHtml(item.lesson || "未分类")}"></td>
+      <td><input data-field="lesson" value="${escapeHtml(item.lesson || "未分類")}"></td>
       <td><textarea data-field="japanese" rows="2">${escapeHtml(item.japanese)}</textarea></td>
       <td><input data-field="reading" value="${escapeHtml(item.reading)}"></td>
       <td><input data-field="meaning" value="${escapeHtml(item.meaning)}"></td>
@@ -1742,7 +1742,7 @@ function renderReview(items, materials = []) {
     <tr data-review-kind="grammar" data-row="${index}" data-page="${item.page || ""}">
       <td><input type="checkbox" data-field="selected" checked aria-label="选择导入"></td>
       <td><input data-field="book" value="${escapeHtml(item.book || importingBook)}"></td>
-      <td><input data-field="lesson" value="${escapeHtml(item.lesson || "未分类")}"></td>
+      <td><input data-field="lesson" value="${escapeHtml(item.lesson || "未分類")}"></td>
       <td><input data-field="pattern" value="${escapeHtml(item.pattern)}"></td>
       <td><input data-field="meaning" value="${escapeHtml(item.meaning)}"></td>
       <td><input data-field="formation" value="${escapeHtml(item.formation)}"></td>
@@ -1777,7 +1777,7 @@ function renderReview(items, materials = []) {
       if (kind === "word") {
         const item = {
           book: get("book").value.trim() || importingBook || "未分类书籍",
-          lesson: get("lesson").value.trim() || "未分类",
+          lesson: get("lesson").value.trim() || "未分類",
           word: get("word").value.trim(),
           reading: get("reading").value.trim(),
           meaning: get("meaning").value.trim(),
@@ -1816,7 +1816,7 @@ function renderReview(items, materials = []) {
       const item = {
         id: crypto.randomUUID(),
         book: get("book").value.trim() || importingBook || "未分类书籍",
-        lesson: get("lesson").value.trim() || "未分类",
+        lesson: get("lesson").value.trim() || "未分類",
         kind,
         page: Number(row.dataset.page) || null,
       };

@@ -1,7 +1,7 @@
 import { bookName } from "./library.mjs";
 
 function lessonName(word) {
-  return String(word.lesson || "未分类").trim() || "未分类";
+  return String(word.lesson || "未分類").trim() || "未分類";
 }
 
 function duplicateKey(word) {

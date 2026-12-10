@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -157,8 +157,8 @@ test("turns common AI authentication and quota errors into actionable messages",
 
 test("keeps only Japanese headwords assigned to a page in the submitted batch", () => {
   assert.deepEqual(filterVocabularyItems([
-    { sourceType: "vocabulary_list", lesson: "第1课", word: "開発", reading: "かいはつ", meaning: "开发", page: 12 },
-    { sourceType: "context_vocabulary", lesson: "第1课", word: "勉強する", reading: "べんきょうする", meaning: "学习", partOfSpeech: "动词", example: "毎日、日本語を勉強します。", exampleMeaning: "每天学习日语。", page: 12 },
+    { sourceType: "vocabulary_list", lesson: "第1課", word: "開発", reading: "かいはつ", meaning: "开发", page: 12 },
+    { sourceType: "context_vocabulary", lesson: "第1課", word: "勉強する", reading: "べんきょうする", meaning: "学习", partOfSpeech: "动词", example: "毎日、日本語を勉強します。", exampleMeaning: "每天学习日语。", page: 12 },
     { sourceType: "vocabulary_list", word: "ソフトウェア エンジニア", page: 12 },
     { sourceType: "vocabulary_list", word: "これは本文の文章です。", page: 12 },
     { sourceType: "vocabulary_list", word: "猫", page: 13 },
@@ -166,11 +166,11 @@ test("keeps only Japanese headwords assigned to a page in the submitted batch", 
     null,
   ], [12]), [
     {
-      sourceType: "vocabulary_list", lesson: "第1课", word: "開発", reading: "かいはつ", meaning: "开发",
+      sourceType: "vocabulary_list", lesson: "第1課", word: "開発", reading: "かいはつ", meaning: "开发",
       partOfSpeech: "", example: "", exampleMeaning: "", page: 12,
     },
     {
-      sourceType: "context_vocabulary", lesson: "第1课", word: "勉強する", reading: "べんきょうする", meaning: "学习",
+      sourceType: "context_vocabulary", lesson: "第1課", word: "勉強する", reading: "べんきょうする", meaning: "学习",
       partOfSpeech: "动词", example: "毎日、日本語を勉強します。",
       exampleMeaning: "每天学习日语。", page: 12,
     },
@@ -179,19 +179,19 @@ test("keeps only Japanese headwords assigned to a page in the submitted batch", 
 
 test("keeps lesson examples and grammar points in their own verified categories", () => {
   assert.deepEqual(filterLessonExamples([
-    { sourceType: "example_sentence", lesson: "第1课", japanese: "これは本です。", meaning: "这是书。", page: 12 },
+    { sourceType: "example_sentence", lesson: "第1課", japanese: "これは本です。", meaning: "这是书。", page: 12 },
     { sourceType: "example_sentence", japanese: "not Japanese", meaning: "不应导入", page: 12 },
     { sourceType: "example_sentence", japanese: "猫", meaning: "页码不在本批次", page: 13 },
     { japanese: "缺少来源标记", meaning: "不应导入", page: 12 },
   ], [12]), [{
-    kind: "example", lesson: "第1课", japanese: "これは本です。", reading: "", meaning: "这是书。", page: 12,
+    kind: "example", lesson: "第1課", japanese: "これは本です。", reading: "", meaning: "这是书。", page: 12,
   }]);
   assert.deepEqual(filterGrammarItems([
-    { sourceType: "grammar_point", lesson: "第1课", pattern: "〜は〜です", meaning: "表示判断", formation: "名词 + は + 名词 + です", page: 12 },
+    { sourceType: "grammar_point", lesson: "第1課", pattern: "〜は〜です", meaning: "表示判断", formation: "名词 + は + 名词 + です", page: 12 },
     { sourceType: "grammar_point", pattern: "", meaning: "缺少形式", page: 12 },
     { sourceType: "grammar_point", pattern: "〜てください", meaning: "页码不在本批次", page: 13 },
   ], [12]), [{
-    kind: "grammar", lesson: "第1课", pattern: "〜は〜です", meaning: "表示判断",
+    kind: "grammar", lesson: "第1課", pattern: "〜は〜です", meaning: "表示判断",
     formation: "名词 + は + 名词 + です", explanation: "", page: 12,
   }]);
 });
@@ -206,9 +206,9 @@ test("supports whole-book imports and selected ranges longer than 20 pages", () 
 
 test("keeps identically named lessons isolated by book and groups legacy entries", () => {
   const words = [
-    { book: "Book A", lesson: "第1课", word: "猫" },
-    { book: "Book B", lesson: "第1课", word: "犬" },
-    { lesson: "第1课", word: "鳥" },
+    { book: "Book A", lesson: "第1課", word: "猫" },
+    { book: "Book B", lesson: "第1課", word: "犬" },
+    { lesson: "第1課", word: "鳥" },
   ];
   assert.equal(bookName(words[2]), "未分类书籍");
   assert.deepEqual(wordsForBook(words, "Book A"), [words[0]]);
@@ -221,11 +221,11 @@ test("parses UTF-8 vocabulary CSV with quoted delimiters and optional fields", (
     ["猫", "猫,咪", '彼は"猫"が好きです。'],
   ]);
   assert.deepEqual(parseVocabularyCsv(
-    "\uFEFF书籍,课程,日语单词,假名,中文释义,词性,例句,个人助记\n教材A,第1课,勉強,べんきょう,学习,名词,勉強します。,联想提示",
+    "\uFEFF书籍,课程,日语单词,假名,中文释义,词性,例句,个人助记\n教材A,第1課,勉強,べんきょう,学习,名词,勉強します。,联想提示",
     "默认书籍",
   ), [{
     book: "教材A",
-    lesson: "第1课",
+    lesson: "第1課",
     word: "勉強",
     reading: "べんきょう",
     meaning: "学习",
@@ -239,13 +239,13 @@ test("parses UTF-8 vocabulary CSV with quoted delimiters and optional fields", (
 });
 
 test("merges JSON backups without replacing existing entries or duplicating words", () => {
-  const current = [{ id: "shared-id", book: "教材", lesson: "第1课", word: "勉強", reading: "べんきょう" }];
+  const current = [{ id: "shared-id", book: "教材", lesson: "第1課", word: "勉強", reading: "べんきょう" }];
   const ids = ["reassigned-id", "generated-id"];
   const result = mergeVocabulary(current, [
     { ...current[0] },
-    { id: "shared-id", book: "教材", lesson: "第1课", word: "先生", reading: "せんせい" },
-    { book: "教材", lesson: "第2课", word: "学校", reading: "がっこう" },
-    { id: "duplicate-id", book: "教材", lesson: "第2课", word: "学校", reading: "がっこう" },
+    { id: "shared-id", book: "教材", lesson: "第1課", word: "先生", reading: "せんせい" },
+    { book: "教材", lesson: "第2課", word: "学校", reading: "がっこう" },
+    { id: "duplicate-id", book: "教材", lesson: "第2課", word: "学校", reading: "がっこう" },
   ], () => ids.shift());
 
   assert.equal(result.added, 2);
@@ -259,11 +259,11 @@ test("merges JSON backups without replacing existing entries or duplicating word
 });
 
 test("merges lesson materials from backups without duplicating matching content", () => {
-  const current = [{ id: "example-1", kind: "example", book: "教材", lesson: "第1课", japanese: "これは本です。", meaning: "这是书。" }];
+  const current = [{ id: "example-1", kind: "example", book: "教材", lesson: "第1課", japanese: "これは本です。", meaning: "这是书。" }];
   const ids = ["grammar-id"];
   const result = mergeLessonMaterials(current, [
     { ...current[0] },
-    { id: "example-1", kind: "grammar", book: "教材", lesson: "第1课", pattern: "〜は〜です", meaning: "表示判断" },
+    { id: "example-1", kind: "grammar", book: "教材", lesson: "第1課", pattern: "〜は〜です", meaning: "表示判断" },
   ], () => ids.shift());
   assert.equal(result.added, 1);
   assert.equal(result.skipped, 1);
@@ -428,11 +428,11 @@ test("continues processing PDF batches after one batch fails", async () => {
 test("serves the app and supports Chat Completions, Responses, and Anthropic Messages SDKs", async (t) => {
   const assistantJson = JSON.stringify({
     items: [
-      { sourceType: "vocabulary_list", lesson: "第1课", word: "猫", reading: "ねこ", meaning: "猫", page: 12 },
-      { sourceType: "context_vocabulary", lesson: "第1课", word: "勉強する", reading: "べんきょうする", meaning: "学习", example: "毎日、日本語を勉強します。", exampleMeaning: "每天学习日语。", page: 12 },
+      { sourceType: "vocabulary_list", lesson: "第1課", word: "猫", reading: "ねこ", meaning: "猫", page: 12 },
+      { sourceType: "context_vocabulary", lesson: "第1課", word: "勉強する", reading: "べんきょうする", meaning: "学习", example: "毎日、日本語を勉強します。", exampleMeaning: "每天学习日语。", page: 12 },
     ],
-    examples: [{ sourceType: "example_sentence", lesson: "第1课", japanese: "これは本です。", meaning: "这是书。", page: 12 }],
-    grammar: [{ sourceType: "grammar_point", lesson: "第1课", pattern: "〜は〜です", meaning: "表示判断", page: 12 }],
+    examples: [{ sourceType: "example_sentence", lesson: "第1課", japanese: "これは本です。", meaning: "这是书。", page: 12 }],
+    grammar: [{ sourceType: "grammar_point", lesson: "第1課", pattern: "〜は〜です", meaning: "表示判断", page: 12 }],
   });
   const received = [];
   const transientFailures = new Map();
@@ -580,18 +580,18 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     assert.equal(parsed.status, 200, type);
     assert.deepEqual(await parsed.json(), {
       items: [{
-        sourceType: "vocabulary_list", lesson: "第1课", word: "猫", reading: "ねこ", meaning: "猫",
+        sourceType: "vocabulary_list", lesson: "第1課", word: "猫", reading: "ねこ", meaning: "猫",
         partOfSpeech: "", example: "", exampleMeaning: "", page: 12,
       }, {
-        sourceType: "context_vocabulary", lesson: "第1课", word: "勉強する", reading: "べんきょうする", meaning: "学习",
+        sourceType: "context_vocabulary", lesson: "第1課", word: "勉強する", reading: "べんきょうする", meaning: "学习",
         partOfSpeech: "", example: "毎日、日本語を勉強します。",
         exampleMeaning: "每天学习日语。", page: 12,
       }],
       examples: [{
-        kind: "example", lesson: "第1课", japanese: "これは本です。", reading: "", meaning: "这是书。", page: 12,
+        kind: "example", lesson: "第1課", japanese: "これは本です。", reading: "", meaning: "这是书。", page: 12,
       }],
       grammar: [{
-        kind: "grammar", lesson: "第1课", pattern: "〜は〜です", meaning: "表示判断",
+        kind: "grammar", lesson: "第1課", pattern: "〜は〜です", meaning: "表示判断",
         formation: "", explanation: "", page: 12,
       }],
     });
@@ -797,7 +797,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     }),
   });
   assert.equal(rejectedPrompt.status, 400);
-  const words = [{ id: "word-1", book: "教材", lesson: "第1课", word: "勉強", reading: "べんきょう", dueAt: 123 }];
+  const words = [{ id: "word-1", book: "教材", lesson: "第1課", word: "勉強", reading: "べんきょう", dueAt: 123 }];
   const savedWords = await authFetch(`${appUrl}/api/words`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
@@ -806,8 +806,8 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   assert.equal(savedWords.status, 200);
   assert.deepEqual((await (await authFetch(`${appUrl}/api/words`)).json()).words, words);
   const lessonMaterials = [
-    { id: "example-1", book: "教材", lesson: "第1课", kind: "example", japanese: "これは本です。", reading: "", meaning: "这是书。", page: 12 },
-    { id: "grammar-1", book: "教材", lesson: "第1课", kind: "grammar", pattern: "〜は〜です", meaning: "表示判断", formation: "", explanation: "", page: 12 },
+    { id: "example-1", book: "教材", lesson: "第1課", kind: "example", japanese: "これは本です。", reading: "", meaning: "这是书。", page: 12 },
+    { id: "grammar-1", book: "教材", lesson: "第1課", kind: "grammar", pattern: "〜は〜です", meaning: "表示判断", formation: "", explanation: "", page: 12 },
   ];
   const savedLibrary = await authFetch(`${appUrl}/api/library`, {
     method: "PUT",
@@ -906,8 +906,8 @@ test("migrates legacy vocabulary only into an empty database and preserves it ac
     headers: { ...(options.headers || {}), cookie: sessionCookie },
   });
   const legacyWords = [
-    { id: "legacy-1", book: "旧教材", lesson: "第1课", word: "勉強", dueAt: 100 },
-    { id: "legacy-2", book: "旧教材", lesson: "第2课", word: "先生", reviewCount: 3 },
+    { id: "legacy-1", book: "旧教材", lesson: "第1課", word: "勉強", dueAt: 100 },
+    { id: "legacy-2", book: "旧教材", lesson: "第2課", word: "先生", reviewCount: 3 },
   ];
   const migration = await authFetch(`${appUrl}/api/words/migrate`, {
     method: "POST",
@@ -949,7 +949,7 @@ test("migrates legacy vocabulary only into an empty database and preserves it ac
   });
   assert.equal(existingRegistration.status, 201);
   const existingCookie = existingRegistration.headers.getSetCookie()[0].split(";")[0];
-  const currentWords = [{ id: "current", book: "新教材", lesson: "第1课", word: "猫" }];
+  const currentWords = [{ id: "current", book: "新教材", lesson: "第1課", word: "猫" }];
   const putWords = (url, words) => fetch(url, {
     method: "PUT",
     headers: { "content-type": "application/json", cookie: existingCookie },
@@ -1004,8 +1004,8 @@ test("shares the library but separates learning progress per user", async (t) =>
   assert.equal(relogin.status, 200);
 
   const sharedWords = [
-    { id: "w1", book: "公共教材", lesson: "第1课", word: "猫", reading: "ねこ" },
-    { id: "w2", book: "公共教材", lesson: "第1课", word: "犬", reading: "いぬ" },
+    { id: "w1", book: "公共教材", lesson: "第1課", word: "猫", reading: "ねこ" },
+    { id: "w2", book: "公共教材", lesson: "第1課", word: "犬", reading: "いぬ" },
   ];
   const aliceWordsPayload = sharedWords.map((word) =>
     word.id === "w1" ? { ...word, reviewCount: 4, mistakeCount: 2, needsPractice: true, dueAt: 123 } : word);
@@ -1046,8 +1046,8 @@ test("first registered user inherits existing embedded learning progress", async
   const databasePath = join(dataDir, "vocabulary.sqlite");
   const seed = new VocabularyStore(databasePath);
   seed.replaceWords([
-    { id: "old-1", book: "旧教材", lesson: "第1课", word: "水", reviewCount: 7, dueAt: 555, needsPractice: true },
-    { id: "old-2", book: "旧教材", lesson: "第1课", word: "火" },
+    { id: "old-1", book: "旧教材", lesson: "第1課", word: "水", reviewCount: 7, dueAt: 555, needsPractice: true },
+    { id: "old-2", book: "旧教材", lesson: "第1課", word: "火" },
   ]);
   seed.close();
   const app = createAppServer({ settingsPath: join(dataDir, "settings.json"), databasePath });
@@ -1066,10 +1066,10 @@ test("first registered user inherits existing embedded learning progress", async
   const firstCookie = first.headers.getSetCookie()[0].split(";")[0];
   const firstWords = (await (await fetch(`${appUrl}/api/words`, { headers: { cookie: firstCookie } })).json()).words;
   assert.deepEqual(firstWords.find((word) => word.id === "old-1"), {
-    id: "old-1", book: "旧教材", lesson: "第1课", word: "水", reviewCount: 7, dueAt: 555, needsPractice: true,
+    id: "old-1", book: "旧教材", lesson: "第1課", word: "水", reviewCount: 7, dueAt: 555, needsPractice: true,
   });
   assert.deepEqual(firstWords.find((word) => word.id === "old-2"), {
-    id: "old-2", book: "旧教材", lesson: "第1课", word: "火",
+    id: "old-2", book: "旧教材", lesson: "第1課", word: "火",
   });
 
   const second = await fetch(`${appUrl}/api/auth/register`, {
@@ -1081,8 +1081,8 @@ test("first registered user inherits existing embedded learning progress", async
   const secondCookie = second.headers.getSetCookie()[0].split(";")[0];
   const secondWords = (await (await fetch(`${appUrl}/api/words`, { headers: { cookie: secondCookie } })).json()).words;
   assert.deepEqual(secondWords, [
-    { id: "old-1", book: "旧教材", lesson: "第1课", word: "水" },
-    { id: "old-2", book: "旧教材", lesson: "第1课", word: "火" },
+    { id: "old-1", book: "旧教材", lesson: "第1課", word: "水" },
+    { id: "old-2", book: "旧教材", lesson: "第1課", word: "火" },
   ]);
 });
 
@@ -1115,8 +1115,8 @@ test("seeds a built-in admin who can view every user's records", async (t) => {
   const bob = await post("/api/auth/register", { username: "bob", password: "secret456" });
   assert.equal(bob.status, 201);
   const sharedWords = [
-    { id: "w1", book: "公共教材", lesson: "第1课", word: "猫", reading: "ねこ", meaning: "猫" },
-    { id: "w2", book: "公共教材", lesson: "第1课", word: "犬", reading: "いぬ", meaning: "狗" },
+    { id: "w1", book: "公共教材", lesson: "第1課", word: "猫", reading: "ねこ", meaning: "猫" },
+    { id: "w2", book: "公共教材", lesson: "第1課", word: "犬", reading: "いぬ", meaning: "狗" },
   ];
   assert.equal((await fetch(`${appUrl}/api/words`, {
     method: "PUT", headers: { "content-type": "application/json", cookie: alice.cookie },
@@ -1175,13 +1175,14 @@ test("lets logged-in users change their own password", async (t) => {
   assert.equal((await post("/api/auth/login", { username: "carol", password: "secret123" })).status, 401);
   assert.equal((await post("/api/auth/login", { username: "carol", password: "secret456" })).status, 200);
 });
-test("normalizes lesson label variants from AI output", () => {
-  assert.equal(normalizeLessonName("第11課"), "第11课");
-  assert.equal(normalizeLessonName("未分類"), "未分类");
-  assert.equal(normalizeLessonName("第２課"), "第2课");
-  assert.equal(normalizeLessonName("第20課  復習（下）"), "第20课 复习（下）");
-  assert.equal(normalizeLessonName("   "), "未分类");
-  assert.equal(normalizeLessonName(undefined), "未分类");
+test("normalizes lesson label variants to the textbook's Japanese kanji", () => {
+  assert.equal(normalizeLessonName("第11課"), "第11課");
+  assert.equal(normalizeLessonName("第11课"), "第11課");
+  assert.equal(normalizeLessonName("未分类"), "未分類");
+  assert.equal(normalizeLessonName("第２課"), "第2課");
+  assert.equal(normalizeLessonName("第20课  复习（下）"), "第20課 復習（下）");
+  assert.equal(normalizeLessonName("   "), "未分類");
+  assert.equal(normalizeLessonName(undefined), "未分類");
 });
 
 test("merges existing lesson name variants on startup and normalizes saved words", async (t) => {
@@ -1210,15 +1211,15 @@ test("merges existing lesson name variants on startup and normalizes saved words
   });
   const cookie = login.headers.getSetCookie()[0].split(";")[0];
   const stored = (await (await fetch(`${appUrl}/api/words`, { headers: { cookie } })).json()).words;
-  assert.deepEqual(stored.map((word) => word.lesson), ["第1课", "第1课", "未分类"]);
+  assert.deepEqual(stored.map((word) => word.lesson), ["第1課", "第1課", "未分類"]);
   const materials = (await (await fetch(`${appUrl}/api/lesson-materials`, { headers: { cookie } })).json()).lessonMaterials;
-  assert.equal(materials[0].lesson, "第1课");
+  assert.equal(materials[0].lesson, "第1課");
 
   const saved = await fetch(`${appUrl}/api/words`, {
     method: "PUT", headers: { "content-type": "application/json", cookie },
-    body: JSON.stringify({ words: [{ id: "d", book: "教材", lesson: "第２課 復習", word: "四" }] }),
+    body: JSON.stringify({ words: [{ id: "d", book: "教材", lesson: "第２课 复习", word: "四" }] }),
   });
   assert.equal(saved.status, 200);
   const afterSave = (await (await fetch(`${appUrl}/api/words`, { headers: { cookie } })).json()).words;
-  assert.equal(afterSave[0].lesson, "第2课 复习");
+  assert.equal(afterSave[0].lesson, "第2課 復習");
 });

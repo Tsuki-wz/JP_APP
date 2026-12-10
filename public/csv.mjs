@@ -86,7 +86,7 @@ export function parseVocabularyCsv(text, defaultBook = "未分类书籍") {
     if (!word) return [];
     return [{
       book: value("book") || defaultBook,
-      lesson: value("lesson") || "未分类",
+      lesson: value("lesson") || "未分類",
       word,
       reading: value("reading"),
       meaning: value("meaning"),

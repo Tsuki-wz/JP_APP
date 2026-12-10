@@ -21,12 +21,13 @@ function extractProgress(word) {
   return found ? progress : null;
 }
 
-// AI extraction mixes Japanese kanji and simplified Chinese in lesson labels
-// (第11課 vs 第11课, 未分類 vs 未分类), which would split one lesson into several.
-const LESSON_KANJI_MAP = {
-  "課": "课", "類": "类", "復": "复", "習": "习", "単": "单", "応": "应",
-  "読": "读", "変": "变", "実": "实", "総": "总", "題": "题", "語": "语",
-  "義": "义", "達": "达",
+// The textbook prints lesson headings with Japanese kanji (第11課), but the AI
+// sometimes converts them to simplified Chinese (第11课), splitting one lesson
+// into several. Normalize every lesson label to the Japanese-kanji form.
+const LESSON_VARIANT_MAP = {
+  "课": "課", "类": "類", "复": "復", "习": "習", "单": "単", "应": "応",
+  "读": "読", "变": "変", "实": "実", "总": "総", "题": "題", "语": "語",
+  "义": "義", "达": "達",
 };
 
 export function normalizeLessonName(name) {
@@ -34,8 +35,8 @@ export function normalizeLessonName(name) {
     .replace(/[\uFF10-\uFF19]/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xFF10 + 0x30))
     .replace(/\s+/g, " ")
     .trim();
-  if (!text) return "未分类";
-  return [...text].map((character) => LESSON_KANJI_MAP[character] ?? character).join("");
+  if (!text) return "未分類";
+  return [...text].map((character) => LESSON_VARIANT_MAP[character] ?? character).join("");
 }
 
 function normalizeBookName(name) {
