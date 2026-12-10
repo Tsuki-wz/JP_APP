@@ -509,7 +509,11 @@ function requestHostname(request) {
   return host.startsWith("[") ? host.slice(1, host.indexOf("]")) : host.replace(/:\d+$/, "");
 }
 
-function canManageAiSettings(request, adminEmail, accessAuthenticationEnabled) {
+function canManageAiSettings(request, adminEmail, accessAuthenticationEnabled, vocabularyStore, userId) {
+  if (userId) {
+    const user = vocabularyStore.getUserById(userId);
+    if (user?.role === "admin") return true;
+  }
   const hostname = requestHostname(request);
   if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1") return true;
   if (!accessAuthenticationEnabled) return false;
@@ -534,7 +538,7 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
       sendJson(response, 400, { error: "密码长度需在 6 到 200 位之间" });
       return;
     }
-    const isFirstUser = vocabularyStore.countUsers() === 0;
+    const isFirstUser = vocabularyStore.countNonAdminUsers() === 0;
     let user;
     try {
       user = vocabularyStore.createUser(randomUUID(), username, hashPassword(password));
@@ -561,7 +565,7 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
       return;
     }
     issueSession(vocabularyStore, response, account.id);
-    sendJson(response, 200, { user: { id: account.id, username: account.username } });
+    sendJson(response, 200, { user: { id: account.id, username: account.username, role: account.role } });
     return;
   }
 
@@ -570,6 +574,29 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
     if (token) vocabularyStore.deleteSession(sessionTokenHash(token));
     response.setHeader("set-cookie", `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
     sendJson(response, 200, { loggedOut: true });
+    return;
+  }
+
+  if (request.method === "POST" && pathname === "/api/auth/change-password") {
+    const userId = currentUserId(request, vocabularyStore);
+    if (!userId) {
+      sendJson(response, 401, { error: "请先登录" });
+      return;
+    }
+    const body = await readJson(request);
+    const oldPassword = String(body?.oldPassword || "");
+    const newPassword = String(body?.newPassword || "");
+    if (newPassword.length < 6 || newPassword.length > 200) {
+      sendJson(response, 400, { error: "新密码长度需在 6 到 200 位之间" });
+      return;
+    }
+    const account = vocabularyStore.getUserAuthById(userId);
+    if (!account || !verifyPassword(oldPassword, account.password_hash)) {
+      sendJson(response, 401, { error: "原密码不正确" });
+      return;
+    }
+    vocabularyStore.updatePassword(userId, hashPassword(newPassword));
+    sendJson(response, 200, { changed: true });
     return;
   }
 
@@ -590,6 +617,33 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
     || pathname === "/api/parse" || pathname.startsWith("/api/parse/jobs");
   if (learningPaths && !learningUserId) {
     sendJson(response, 401, { error: "请先登录后再使用词库与 PDF 识别" });
+    return;
+  }
+
+  if (pathname === "/api/admin/users" || pathname.startsWith("/api/admin/users/")) {
+    const requester = learningUserId ? vocabularyStore.getUserById(learningUserId) : null;
+    if (!requester || requester.role !== "admin") {
+      sendJson(response, 403, { error: "仅管理员可以查看用户记录" });
+      return;
+    }
+    if (request.method === "GET" && pathname === "/api/admin/users") {
+      sendJson(response, 200, { users: vocabularyStore.listUsersWithStats() });
+      return;
+    }
+    const progressMatch = pathname.match(/^\/api\/admin\/users\/([0-9a-fA-F-]{1,64})\/progress$/);
+    if (request.method === "GET" && progressMatch) {
+      const target = vocabularyStore.getUserById(progressMatch[1]);
+      if (!target) {
+        sendJson(response, 404, { error: "用户不存在" });
+        return;
+      }
+      sendJson(response, 200, {
+        user: { id: target.id, username: target.username },
+        words: vocabularyStore.getUserProgressDetail(target.id),
+      });
+      return;
+    }
+    sendJson(response, 404, { error: "接口不存在" });
     return;
   }
 
@@ -663,7 +717,7 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
   }
 
   if (request.method === "GET" && pathname === "/api/settings") {
-    const canEdit = canManageAiSettings(request, adminEmail, accessAuthenticationEnabled);
+    const canEdit = canManageAiSettings(request, adminEmail, accessAuthenticationEnabled, vocabularyStore, learningUserId);
     const aiSettings = settingsStore.get();
     if (!canEdit) {
       sendJson(response, 200, { configured: Boolean(aiSettings), canEdit: false });
@@ -683,7 +737,7 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
   }
 
   if (request.method === "POST" && pathname === "/api/settings") {
-    if (!canManageAiSettings(request, adminEmail, accessAuthenticationEnabled)) {
+    if (!canManageAiSettings(request, adminEmail, accessAuthenticationEnabled, vocabularyStore, learningUserId)) {
       sendJson(response, 403, { error: "仅管理员可以修改 AI 设置" });
       return;
     }
@@ -893,8 +947,10 @@ export function createAppServer({
   databasePath = defaultVocabularyPath(),
   adminEmail = process.env.AI_ADMIN_EMAIL || "",
   accessAuthenticationEnabled = process.env.CLOUDFLARE_ACCESS_ENABLED === "true",
+  adminPassword = process.env.JP_ADMIN_PASSWORD || "admin123",
 } = {}) {
   const vocabularyStore = new VocabularyStore(databasePath);
+  vocabularyStore.ensureAdminUser(randomUUID(), hashPassword(adminPassword));
   const parseJobs = new Map();
   const storedAiSettings = vocabularyStore.getAppSetting("ai_settings");
   let aiSettings = storedAiSettings === null

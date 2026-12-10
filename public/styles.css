@@ -73,6 +73,12 @@ h2 { margin: 0; font-size: 19px; letter-spacing: -.025em; }
 
 .user-area { display: flex; align-items: center; gap: 10px; }
 .current-user { color: var(--ink); font-size: 13px; font-weight: 600; }
+.role-badge { padding: 3px 9px; border-radius: 999px; background: var(--green); color: white; font-size: 11px; font-weight: 700; }
+.admin-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.admin-table th, .admin-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; }
+.admin-table th { color: var(--muted); font-size: 12px; }
+#admin-detail { margin-top: 20px; }
+#admin-detail h3 { margin: 0 0 10px; font-size: 15px; }
 .auth-panel { max-width: 520px; margin: 0 auto 24px; padding: 22px; }
 .auth-panel .section-heading { margin-bottom: 12px; }
 .auth-grid { display: grid; gap: 13px; margin-top: 14px; }

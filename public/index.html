@@ -16,6 +16,9 @@
         </div>
         <div class="user-area" id="user-area" hidden>
           <span id="current-user" class="current-user"></span>
+          <span id="user-role" class="role-badge" hidden>管理员</span>
+          <button id="password-toggle" class="button button-quiet" type="button">修改密码</button>
+          <button id="admin-toggle" class="button button-quiet" type="button" hidden>用户记录</button>
           <button id="logout-button" class="button button-quiet" type="button">退出</button>
         </div>
         <button id="settings-toggle" class="button button-quiet" type="button" hidden>AI 设置</button>
@@ -40,6 +43,27 @@
             <button id="login-button" class="button button-primary" type="submit" value="login">登录</button>
             <button id="register-button" class="button" type="submit" value="register">注册新用户</button>
             <span id="auth-message" class="muted" role="status" aria-live="polite"></span>
+          </div>
+        </form>
+      </section>
+
+      <section id="password-panel" class="panel auth-panel" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">账户安全</p>
+            <h2>修改密码</h2>
+          </div>
+        </div>
+        <form id="password-form" class="auth-grid">
+          <label>原密码
+            <input id="password-old" type="password" autocomplete="current-password" minlength="6" maxlength="200" required>
+          </label>
+          <label>新密码
+            <input id="password-new" type="password" autocomplete="new-password" minlength="6" maxlength="200" required>
+          </label>
+          <div class="form-actions">
+            <button class="button button-primary" type="submit">确认修改</button>
+            <span id="password-message" class="muted" role="status" aria-live="polite"></span>
           </div>
         </form>
       </section>
@@ -88,6 +112,32 @@
             <span id="settings-message" class="muted"></span>
           </div>
         </form>
+      </section>
+
+      <section id="admin-panel" class="panel" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">管理员</p>
+            <h2>用户记录</h2>
+          </div>
+          <span id="admin-message" class="muted" role="status" aria-live="polite"></span>
+        </div>
+        <p class="muted">所有用户共享词库；下表汇总每个用户独立保存的学习记录。点击“查看明细”可看到该用户的错词与复习统计。</p>
+        <table class="admin-table">
+          <thead>
+            <tr><th>用户名</th><th>角色</th><th>已学词数</th><th>复习次数</th><th>错误次数</th><th>待复习</th><th>错词队列</th><th>注册时间</th><th></th></tr>
+          </thead>
+          <tbody id="admin-users-body"></tbody>
+        </table>
+        <div id="admin-detail" hidden>
+          <h3 id="admin-detail-heading">用户明细</h3>
+          <table class="admin-table">
+            <thead>
+              <tr><th>单词</th><th>读音</th><th>释义</th><th>书/课</th><th>复习次数</th><th>错误次数</th><th>状态</th></tr>
+            </thead>
+            <tbody id="admin-detail-body"></tbody>
+          </table>
+        </div>
       </section>
 
       <section class="hero panel">

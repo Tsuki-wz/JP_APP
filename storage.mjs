@@ -53,6 +53,7 @@ export class VocabularyStore {
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL UNIQUE COLLATE NOCASE,
         password_hash TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user',
         created_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS sessions (
@@ -82,10 +83,19 @@ export class VocabularyStore {
       INSERT INTO lesson_materials (id, book, lesson, kind, data)
       VALUES (@id, @book, @lesson, @kind, @data)
     `);
+    if (!this.database.prepare("PRAGMA table_info(users)").all().some((column) => column.name === "role")) {
+      this.database.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
+    }
     this.countUsersRow = this.database.prepare("SELECT COUNT(*) AS count FROM users");
-    this.getUserByUsernameRow = this.database.prepare("SELECT id, username, password_hash FROM users WHERE username = ?");
-    this.getUserByIdRow = this.database.prepare("SELECT id, username FROM users WHERE id = ?");
-    this.insertUser = this.database.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)");
+    this.countNonAdminUsersRow = this.database.prepare("SELECT COUNT(*) AS count FROM users WHERE role <> 'admin'");
+    this.getUserByUsernameRow = this.database.prepare("SELECT id, username, password_hash, role FROM users WHERE username = ?");
+    this.getUserByIdRow = this.database.prepare("SELECT id, username, role FROM users WHERE id = ?");
+    this.getUserAuthByIdRow = this.database.prepare("SELECT id, username, password_hash FROM users WHERE id = ?");
+    this.insertUser = this.database.prepare("INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)");
+    this.setUserRole = this.database.prepare("UPDATE users SET role = ? WHERE id = ?");
+    this.updatePasswordHash = this.database.prepare("UPDATE users SET password_hash = ? WHERE id = ?");
+    this.listUsersRow = this.database.prepare("SELECT id, username, role, created_at FROM users ORDER BY created_at");
+    this.readAllProgress = this.database.prepare("SELECT user_id, word_id, data FROM user_progress");
     this.insertSession = this.database.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)");
     this.getSessionRow = this.database.prepare("SELECT user_id, expires_at FROM sessions WHERE token_hash = ?");
     this.deleteSessionRow = this.database.prepare("DELETE FROM sessions WHERE token_hash = ?");
@@ -178,9 +188,76 @@ export class VocabularyStore {
     return this.countUsersRow.get().count;
   }
 
-  createUser(id, username, passwordHash) {
-    this.insertUser.run(id, username, passwordHash, Date.now());
-    return { id, username };
+  countNonAdminUsers() {
+    return this.countNonAdminUsersRow.get().count;
+  }
+
+  createUser(id, username, passwordHash, role = "user") {
+    this.insertUser.run(id, username, passwordHash, role, Date.now());
+    return { id, username, role };
+  }
+
+  ensureAdminUser(id, passwordHash) {
+    const existing = this.getUserByUsernameRow.get("admin");
+    if (existing) {
+      if (existing.role !== "admin") this.setUserRole.run("admin", existing.id);
+      return { id: existing.id, username: existing.username, role: "admin" };
+    }
+    this.insertUser.run(id, "admin", passwordHash, "admin", Date.now());
+    return { id, username: "admin", role: "admin" };
+  }
+
+  getUserAuthById(id) {
+    return this.getUserAuthByIdRow.get(id) || null;
+  }
+
+  updatePassword(userId, passwordHash) {
+    this.updatePasswordHash.run(passwordHash, userId);
+  }
+
+  listUsersWithStats() {
+    const users = this.listUsersRow.all();
+    const stats = new Map(users.map((user) => [user.id, { learned: 0, reviews: 0, mistakes: 0, weak: 0, due: 0 }]));
+    const now = Date.now();
+    for (const row of this.readAllProgress.all()) {
+      const entry = stats.get(row.user_id);
+      if (!entry) continue;
+      const progress = JSON.parse(row.data);
+      entry.learned += 1;
+      entry.reviews += Number(progress.reviewCount) || 0;
+      entry.mistakes += Number(progress.mistakeCount) || 0;
+      if (progress.needsPractice) entry.weak += 1;
+      if (Number.isFinite(progress.dueAt) && progress.dueAt <= now) entry.due += 1;
+    }
+    return users.map((user) => ({
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      createdAt: user.created_at,
+      ...stats.get(user.id),
+    }));
+  }
+
+  getUserProgressDetail(userId) {
+    const progress = new Map(this.readProgress.all(userId).map((row) => [row.word_id, JSON.parse(row.data)]));
+    const detail = [];
+    for (const { id, data } of this.readWordData.all()) {
+      const wordProgress = progress.get(id);
+      if (!wordProgress) continue;
+      const content = JSON.parse(data);
+      detail.push({
+        id,
+        word: content.word,
+        reading: content.reading ?? "",
+        meaning: content.meaning ?? "",
+        book: content.book ?? "",
+        lesson: content.lesson ?? "",
+        ...wordProgress,
+      });
+    }
+    detail.sort((a, b) => (Number(b.needsPractice) || 0) - (Number(a.needsPractice) || 0)
+      || (Number(b.mistakeCount) || 0) - (Number(a.mistakeCount) || 0));
+    return detail;
   }
 
   getUserByUsername(username) {

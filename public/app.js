@@ -30,7 +30,9 @@ const elements = Object.fromEntries([
   "study-content", "export-button", "daily-progress-label", "daily-progress", "daily-goal-input",
   "save-daily-goal", "daily-goal-status", "storage-status", "export-legacy-button",
   "auth-panel", "auth-form", "auth-username", "auth-password", "auth-message",
-  "user-area", "current-user", "logout-button",
+  "user-area", "current-user", "logout-button", "user-role",
+  "password-toggle", "password-panel", "password-form", "password-old", "password-new", "password-message",
+  "admin-toggle", "admin-panel", "admin-message", "admin-users-body", "admin-detail", "admin-detail-heading", "admin-detail-body",
 ].map((id) => [id, document.getElementById(id)]));
 
 const apiTypePresets = {
@@ -1199,6 +1201,12 @@ function setAuthState(user) {
   elements["auth-panel"].hidden = Boolean(user);
   elements["user-area"].hidden = !user;
   elements["current-user"].textContent = user ? user.username : "";
+  elements["user-role"].hidden = user?.role !== "admin";
+  elements["admin-toggle"].hidden = user?.role !== "admin";
+  if (!user) {
+    elements["password-panel"].hidden = true;
+    elements["admin-panel"].hidden = true;
+  }
 }
 
 function lockForAuth(message) {
@@ -1270,6 +1278,111 @@ elements["logout-button"].addEventListener("click", async () => {
     // 无论服务端是否确认，都回到登录界面。
   }
   location.reload();
+});
+
+elements["password-toggle"].addEventListener("click", () => {
+  elements["password-panel"].hidden = !elements["password-panel"].hidden;
+});
+
+elements["password-form"].addEventListener("submit", async (event) => {
+  event.preventDefault();
+  elements["password-message"].textContent = "";
+  elements["password-message"].classList.remove("error-text");
+  try {
+    await api("/api/auth/change-password", {
+      oldPassword: elements["password-old"].value,
+      newPassword: elements["password-new"].value,
+    });
+    elements["password-old"].value = "";
+    elements["password-new"].value = "";
+    elements["password-message"].textContent = "密码已修改";
+  } catch (error) {
+    elements["password-message"].textContent = error.message;
+    elements["password-message"].classList.add("error-text");
+  }
+});
+
+function adminCell(text) {
+  const cell = document.createElement("td");
+  cell.textContent = text;
+  return cell;
+}
+
+function adminTimeText(timestamp) {
+  return timestamp ? new Date(timestamp).toLocaleString("zh-CN", { hour12: false }) : "";
+}
+
+async function loadAdminUsers() {
+  elements["admin-message"].textContent = "加载中…";
+  elements["admin-detail"].hidden = true;
+  try {
+    const result = await api("/api/admin/users");
+    elements["admin-message"].textContent = `共 ${result.users.length} 个用户`;
+    const rows = result.users.map((user) => {
+      const row = document.createElement("tr");
+      row.append(
+        adminCell(user.username),
+        adminCell(user.role === "admin" ? "管理员" : "普通用户"),
+        adminCell(user.learned),
+        adminCell(user.reviews),
+        adminCell(user.mistakes),
+        adminCell(user.due),
+        adminCell(user.weak),
+        adminCell(adminTimeText(user.createdAt)),
+      );
+      const actions = document.createElement("td");
+      const detailButton = document.createElement("button");
+      detailButton.type = "button";
+      detailButton.className = "button button-quiet";
+      detailButton.textContent = "查看明细";
+      detailButton.addEventListener("click", () => showUserProgress(user));
+      actions.append(detailButton);
+      row.append(actions);
+      return row;
+    });
+    elements["admin-users-body"].replaceChildren(...rows);
+  } catch (error) {
+    elements["admin-message"].textContent = error.message;
+  }
+}
+
+async function showUserProgress(user) {
+  elements["admin-message"].textContent = "";
+  elements["admin-detail-heading"].textContent = `${user.username} 的学习明细`;
+  elements["admin-detail-body"].replaceChildren();
+  elements["admin-detail"].hidden = false;
+  try {
+    const result = await api(`/api/admin/users/${user.id}/progress`);
+    const rows = result.words.map((word) => {
+      const row = document.createElement("tr");
+      row.append(
+        adminCell(word.word || ""),
+        adminCell(word.reading || ""),
+        adminCell(word.meaning || ""),
+        adminCell([word.book, word.lesson].filter(Boolean).join(" · ")),
+        adminCell(word.reviewCount ?? 0),
+        adminCell(word.mistakeCount ?? 0),
+        adminCell(word.needsPractice ? "错词待强化" : "已学"),
+      );
+      return row;
+    });
+    if (!rows.length) {
+      const empty = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.colSpan = 7;
+      cell.textContent = "该用户还没有学习记录";
+      empty.append(cell);
+      rows.push(empty);
+    }
+    elements["admin-detail-body"].replaceChildren(...rows);
+  } catch (error) {
+    elements["admin-message"].textContent = error.message;
+  }
+}
+
+elements["admin-toggle"].addEventListener("click", () => {
+  elements["admin-panel"].hidden = !elements["admin-panel"].hidden;
+  if (!elements["admin-panel"].hidden) loadAdminUsers();
 });
 
 elements["settings-toggle"].addEventListener("click", () => {

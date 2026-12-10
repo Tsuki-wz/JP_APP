@@ -1085,3 +1085,93 @@ test("first registered user inherits existing embedded learning progress", async
     { id: "old-2", book: "旧教材", lesson: "第1课", word: "火" },
   ]);
 });
+
+test("seeds a built-in admin who can view every user's records", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "japanese-vocabulary-admin-"));
+  const app = createAppServer({ settingsPath: join(dataDir, "settings.json"), databasePath: join(dataDir, "vocabulary.sqlite") });
+  await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const appUrl = `http://127.0.0.1:${app.address().port}`;
+  const post = async (path, body, cookie) => {
+    const response = await fetch(`${appUrl}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, result: await response.json(), cookie: response.headers.getSetCookie()[0]?.split(";")[0] || "" };
+  };
+  const admin = await post("/api/auth/login", { username: "admin", password: "admin123" });
+  assert.equal(admin.status, 200);
+  assert.equal(admin.result.user.role, "admin");
+  const me = await (await fetch(`${appUrl}/api/auth/me`, { headers: { cookie: admin.cookie } })).json();
+  assert.equal(me.user.role, "admin");
+  assert.equal((await post("/api/auth/register", { username: "admin", password: "secret123" })).status, 409);
+
+  const alice = await post("/api/auth/register", { username: "alice", password: "secret123" });
+  assert.equal(alice.status, 201);
+  const bob = await post("/api/auth/register", { username: "bob", password: "secret456" });
+  assert.equal(bob.status, 201);
+  const sharedWords = [
+    { id: "w1", book: "公共教材", lesson: "第1课", word: "猫", reading: "ねこ", meaning: "猫" },
+    { id: "w2", book: "公共教材", lesson: "第1课", word: "犬", reading: "いぬ", meaning: "狗" },
+  ];
+  assert.equal((await fetch(`${appUrl}/api/words`, {
+    method: "PUT", headers: { "content-type": "application/json", cookie: alice.cookie },
+    body: JSON.stringify({ words: sharedWords.map((word) =>
+      word.id === "w1" ? { ...word, reviewCount: 4, mistakeCount: 2, needsPractice: true, dueAt: 123 } : word) }),
+  })).status, 200);
+  assert.equal((await fetch(`${appUrl}/api/words`, {
+    method: "PUT", headers: { "content-type": "application/json", cookie: bob.cookie },
+    body: JSON.stringify({ words: sharedWords.map((word) => word.id === "w2" ? { ...word, mistakeCount: 9 } : word) }),
+  })).status, 200);
+
+  const forbidden = await fetch(`${appUrl}/api/admin/users`, { headers: { cookie: alice.cookie } });
+  assert.equal(forbidden.status, 403);
+  const listed = await (await fetch(`${appUrl}/api/admin/users`, { headers: { cookie: admin.cookie } })).json();
+  const aliceRow = listed.users.find((user) => user.username === "alice");
+  const bobRow = listed.users.find((user) => user.username === "bob");
+  assert.equal(listed.users.some((user) => user.username === "admin" && user.role === "admin"), true);
+  assert.deepEqual(
+    { learned: aliceRow.learned, reviews: aliceRow.reviews, mistakes: aliceRow.mistakes, weak: aliceRow.weak, due: aliceRow.due },
+    { learned: 1, reviews: 4, mistakes: 2, weak: 1, due: 1 },
+  );
+  assert.deepEqual(
+    { learned: bobRow.learned, reviews: bobRow.reviews, mistakes: bobRow.mistakes, weak: bobRow.weak },
+    { learned: 1, reviews: 0, mistakes: 9, weak: 0 },
+  );
+
+  const detail = await (await fetch(`${appUrl}/api/admin/users/${alice.result.user.id}/progress`, { headers: { cookie: admin.cookie } })).json();
+  assert.equal(detail.user.username, "alice");
+  assert.deepEqual(detail.words.map((word) => word.word), ["猫"]);
+  assert.equal(detail.words[0].reviewCount, 4);
+  assert.equal((await fetch(`${appUrl}/api/admin/users/nobody/progress`, { headers: { cookie: admin.cookie } })).status, 404);
+});
+
+test("lets logged-in users change their own password", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "japanese-vocabulary-password-"));
+  const app = createAppServer({ settingsPath: join(dataDir, "settings.json"), databasePath: join(dataDir, "vocabulary.sqlite") });
+  await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const appUrl = `http://127.0.0.1:${app.address().port}`;
+  const post = async (path, body, cookie) => {
+    const response = await fetch(`${appUrl}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, cookie: response.headers.getSetCookie()[0]?.split(";")[0] || "" };
+  };
+  const registered = await post("/api/auth/register", { username: "carol", password: "secret123" });
+  assert.equal(registered.status, 201);
+  assert.equal((await post("/api/auth/change-password", { oldPassword: "wrong", newPassword: "secret456" }, registered.cookie)).status, 401);
+  assert.equal((await post("/api/auth/change-password", { oldPassword: "secret123", newPassword: "short" }, registered.cookie)).status, 400);
+  assert.equal((await post("/api/auth/change-password", { oldPassword: "secret123", newPassword: "secret456" }, registered.cookie)).status, 200);
+  assert.equal((await post("/api/auth/login", { username: "carol", password: "secret123" })).status, 401);
+  assert.equal((await post("/api/auth/login", { username: "carol", password: "secret456" })).status, 200);
+});
