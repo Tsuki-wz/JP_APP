@@ -2,6 +2,25 @@ import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
+// Fields that describe one learner's state for a word; stored per user, not in the shared word row.
+export const PROGRESS_FIELDS = [
+  "dueAt", "intervalDays", "lastReviewedAt", "lastRating", "reviewCount",
+  "mistakeCount", "needsPractice", "consecutiveCorrect", "revealed", "writingAnswerStats",
+];
+
+function extractProgress(word) {
+  if (!word || typeof word !== "object") return null;
+  const progress = {};
+  let found = false;
+  for (const field of PROGRESS_FIELDS) {
+    if (word[field] !== undefined) {
+      progress[field] = word[field];
+      found = true;
+    }
+  }
+  return found ? progress : null;
+}
+
 export class VocabularyStore {
   constructor(databasePath) {
     mkdirSync(dirname(databasePath), { recursive: true });
@@ -30,6 +49,23 @@ export class VocabularyStore {
         data TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS lesson_materials_book_lesson ON lesson_materials(book, lesson);
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS user_progress (
+        user_id TEXT NOT NULL,
+        word_id TEXT NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (user_id, word_id)
+      );
     `);
     this.readWords = this.database.prepare("SELECT data FROM words ORDER BY rowid");
     this.countWords = this.database.prepare("SELECT COUNT(*) AS count FROM words");
@@ -46,11 +82,25 @@ export class VocabularyStore {
       INSERT INTO lesson_materials (id, book, lesson, kind, data)
       VALUES (@id, @book, @lesson, @kind, @data)
     `);
+    this.countUsersRow = this.database.prepare("SELECT COUNT(*) AS count FROM users");
+    this.getUserByUsernameRow = this.database.prepare("SELECT id, username, password_hash FROM users WHERE username = ?");
+    this.getUserByIdRow = this.database.prepare("SELECT id, username FROM users WHERE id = ?");
+    this.insertUser = this.database.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)");
+    this.insertSession = this.database.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)");
+    this.getSessionRow = this.database.prepare("SELECT user_id, expires_at FROM sessions WHERE token_hash = ?");
+    this.deleteSessionRow = this.database.prepare("DELETE FROM sessions WHERE token_hash = ?");
+    this.deleteExpiredSessions = this.database.prepare("DELETE FROM sessions WHERE expires_at < ?");
+    this.readProgress = this.database.prepare("SELECT word_id, data FROM user_progress WHERE user_id = ?");
+    this.deleteProgressForUser = this.database.prepare("DELETE FROM user_progress WHERE user_id = ?");
+    this.insertProgress = this.database.prepare("INSERT INTO user_progress (user_id, word_id, data) VALUES (?, ?, ?)");
+    this.deleteOrphanProgress = this.database.prepare("DELETE FROM user_progress WHERE word_id NOT IN (SELECT id FROM words)");
+    this.readWordData = this.database.prepare("SELECT id, data FROM words");
     this.replaceWordsTransaction = this.database.transaction((words) => {
       this.deleteWords.run();
       for (const word of words) {
         this.insertWord.run(this.wordRow(word));
       }
+      this.deleteOrphanProgress.run();
     });
     this.replaceLibraryTransaction = this.database.transaction((words, materials) => {
       this.deleteWords.run();
@@ -63,6 +113,7 @@ export class VocabularyStore {
         kind: material.kind,
         data: JSON.stringify(material),
       });
+      this.deleteOrphanProgress.run();
     });
     this.migrateTransaction = this.database.transaction((words) => {
       const alreadyMigrated = this.getMeta.get("legacy_browser_migration")?.value === "complete";
@@ -76,6 +127,20 @@ export class VocabularyStore {
       this.replaceWordsTransaction(words);
       this.setMeta.run("legacy_browser_migration", "complete");
       return { migrated: true, words: this.getWords() };
+    });
+    this.replaceProgressTransaction = this.database.transaction((userId, words) => {
+      this.deleteProgressForUser.run(userId);
+      for (const word of words) {
+        const progress = extractProgress(word);
+        if (progress) this.insertProgress.run(userId, word.id, JSON.stringify(progress));
+      }
+      this.deleteOrphanProgress.run();
+    });
+    this.migrateProgressTransaction = this.database.transaction((userId) => {
+      for (const { id, data } of this.readWordData.all()) {
+        const progress = extractProgress(JSON.parse(data));
+        if (progress) this.insertProgress.run(userId, id, JSON.stringify(progress));
+      }
     });
   }
 
@@ -107,6 +172,57 @@ export class VocabularyStore {
 
   migrateLegacyWords(words) {
     return this.migrateTransaction(words);
+  }
+
+  countUsers() {
+    return this.countUsersRow.get().count;
+  }
+
+  createUser(id, username, passwordHash) {
+    this.insertUser.run(id, username, passwordHash, Date.now());
+    return { id, username };
+  }
+
+  getUserByUsername(username) {
+    return this.getUserByUsernameRow.get(username) || null;
+  }
+
+  getUserById(id) {
+    return this.getUserByIdRow.get(id) || null;
+  }
+
+  createSession(tokenHash, userId, expiresAt) {
+    this.deleteExpiredSessions.run(Date.now());
+    this.insertSession.run(tokenHash, userId, expiresAt);
+  }
+
+  getSessionUser(tokenHash) {
+    const row = this.getSessionRow.get(tokenHash);
+    if (!row || row.expires_at < Date.now()) return null;
+    return row.user_id;
+  }
+
+  deleteSession(tokenHash) {
+    this.deleteSessionRow.run(tokenHash);
+  }
+
+  getWordsWithProgress(userId) {
+    const progress = new Map(
+      this.readProgress.all(userId).map((row) => [row.word_id, JSON.parse(row.data)]),
+    );
+    return this.readWordData.all().map(({ id, data }) => {
+      const content = JSON.parse(data);
+      for (const field of PROGRESS_FIELDS) delete content[field];
+      return { ...content, ...(progress.get(id) || {}) };
+    });
+  }
+
+  replaceProgress(userId, words) {
+    this.replaceProgressTransaction(userId, words);
+  }
+
+  migrateProgressToUser(userId) {
+    this.migrateProgressTransaction(userId);
   }
 
   getAppSetting(key) {

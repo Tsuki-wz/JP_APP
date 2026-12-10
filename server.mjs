@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
@@ -463,6 +463,47 @@ function cancelParseJob(job) {
   job.controllers.clear();
 }
 
+const SESSION_COOKIE = "jp_session";
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function hashPassword(password) {
+  const salt = randomBytes(16).toString("hex");
+  return `${salt}:${scryptSync(password, salt, 64).toString("hex")}`;
+}
+
+function verifyPassword(password, stored) {
+  const [salt, hash] = String(stored || "").split(":");
+  const expected = Buffer.from(hash || "", "hex");
+  if (!salt || expected.length !== 64) return false;
+  const candidate = scryptSync(password, salt, 64);
+  return timingSafeEqual(candidate, expected);
+}
+
+function sessionTokenHash(token) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function parseCookies(request) {
+  const cookies = {};
+  for (const part of String(request.headers.cookie || "").split(";")) {
+    const index = part.indexOf("=");
+    if (index > 0) cookies[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim());
+  }
+  return cookies;
+}
+
+function currentUserId(request, vocabularyStore) {
+  const token = parseCookies(request)[SESSION_COOKIE];
+  if (!token) return null;
+  return vocabularyStore.getSessionUser(sessionTokenHash(token));
+}
+
+function issueSession(vocabularyStore, response, userId) {
+  const token = randomBytes(32).toString("hex");
+  vocabularyStore.createSession(sessionTokenHash(token), userId, Date.now() + SESSION_TTL_MS);
+  response.setHeader("set-cookie", `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`);
+}
+
 function requestHostname(request) {
   const host = String(request.headers.host || "").toLowerCase();
   return host.startsWith("[") ? host.slice(1, host.indexOf("]")) : host.replace(/:\d+$/, "");
@@ -481,8 +522,79 @@ function canManageAiSettings(request, adminEmail, accessAuthenticationEnabled) {
 }
 
 async function handleApi(request, response, pathname, settingsStore, vocabularyStore, parseJobs, adminEmail, accessAuthenticationEnabled) {
+  if (request.method === "POST" && pathname === "/api/auth/register") {
+    const body = await readJson(request);
+    const username = String(body?.username || "").trim();
+    const password = String(body?.password || "");
+    if (!/^[^\s]{1,30}$/.test(username)) {
+      sendJson(response, 400, { error: "用户名需为 1 到 30 个字符，且不能包含空格" });
+      return;
+    }
+    if (password.length < 6 || password.length > 200) {
+      sendJson(response, 400, { error: "密码长度需在 6 到 200 位之间" });
+      return;
+    }
+    const isFirstUser = vocabularyStore.countUsers() === 0;
+    let user;
+    try {
+      user = vocabularyStore.createUser(randomUUID(), username, hashPassword(password));
+    } catch (error) {
+      if (String(error?.message || "").includes("UNIQUE")) {
+        sendJson(response, 409, { error: "该用户名已被注册" });
+        return;
+      }
+      throw error;
+    }
+    if (isFirstUser) vocabularyStore.migrateProgressToUser(user.id);
+    issueSession(vocabularyStore, response, user.id);
+    sendJson(response, 201, { user });
+    return;
+  }
+
+  if (request.method === "POST" && pathname === "/api/auth/login") {
+    const body = await readJson(request);
+    const username = String(body?.username || "").trim();
+    const password = String(body?.password || "");
+    const account = vocabularyStore.getUserByUsername(username);
+    if (!account || !verifyPassword(password, account.password_hash)) {
+      sendJson(response, 401, { error: "用户名或密码错误" });
+      return;
+    }
+    issueSession(vocabularyStore, response, account.id);
+    sendJson(response, 200, { user: { id: account.id, username: account.username } });
+    return;
+  }
+
+  if (request.method === "POST" && pathname === "/api/auth/logout") {
+    const token = parseCookies(request)[SESSION_COOKIE];
+    if (token) vocabularyStore.deleteSession(sessionTokenHash(token));
+    response.setHeader("set-cookie", `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+    sendJson(response, 200, { loggedOut: true });
+    return;
+  }
+
+  if (request.method === "GET" && pathname === "/api/auth/me") {
+    const userId = currentUserId(request, vocabularyStore);
+    const user = userId ? vocabularyStore.getUserById(userId) : null;
+    if (!user) {
+      sendJson(response, 401, { error: "请先登录" });
+      return;
+    }
+    sendJson(response, 200, { user });
+    return;
+  }
+
+  const learningUserId = currentUserId(request, vocabularyStore);
+  const learningPaths = pathname === "/api/words" || pathname === "/api/words/migrate"
+    || pathname === "/api/lesson-materials" || pathname === "/api/library"
+    || pathname === "/api/parse" || pathname.startsWith("/api/parse/jobs");
+  if (learningPaths && !learningUserId) {
+    sendJson(response, 401, { error: "请先登录后再使用词库与 PDF 识别" });
+    return;
+  }
+
   if (request.method === "GET" && pathname === "/api/words") {
-    sendJson(response, 200, { words: vocabularyStore.getWords() });
+    sendJson(response, 200, { words: vocabularyStore.getWordsWithProgress(learningUserId) });
     return;
   }
 
@@ -497,6 +609,7 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
     }
     try {
       vocabularyStore.replaceWords(words);
+      vocabularyStore.replaceProgress(learningUserId, words);
       sendJson(response, 200, { saved: words.length });
     } catch (error) {
       sendJson(response, 500, { error: error.message || "词库保存失败" });
@@ -522,6 +635,7 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
     }
     try {
       vocabularyStore.replaceLibrary(words, lessonMaterials);
+      vocabularyStore.replaceProgress(learningUserId, words);
       sendJson(response, 200, { savedWords: words.length, savedMaterials: lessonMaterials.length });
     } catch (error) {
       sendJson(response, 500, { error: error.message || "词库与课程资料保存失败" });
@@ -540,6 +654,7 @@ async function handleApi(request, response, pathname, settingsStore, vocabularyS
     }
     try {
       const result = vocabularyStore.migrateLegacyWords(words);
+      if (result.migrated) vocabularyStore.replaceProgress(learningUserId, words);
       sendJson(response, 200, result);
     } catch (error) {
       sendJson(response, 500, { error: error.message || "旧词库迁移失败" });

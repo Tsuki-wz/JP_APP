@@ -14,8 +14,35 @@
           <p class="eyebrow">JAPANESE STUDY LIBRARY</p>
           <h1>日语教材学习</h1>
         </div>
+        <div class="user-area" id="user-area" hidden>
+          <span id="current-user" class="current-user"></span>
+          <button id="logout-button" class="button button-quiet" type="button">退出</button>
+        </div>
         <button id="settings-toggle" class="button button-quiet" type="button" hidden>AI 设置</button>
       </header>
+
+      <section id="auth-panel" class="panel auth-panel" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">用户登录</p>
+            <h2>学习与错词按用户分离</h2>
+          </div>
+        </div>
+        <p class="muted">词库和课程资料共享；每个用户的复习进度、错词队列、复习次数和答题统计独立保存。第一个注册的账号会继承当前已有的学习进度。</p>
+        <form id="auth-form" class="auth-grid">
+          <label>用户名
+            <input id="auth-username" type="text" autocomplete="username" maxlength="30" required>
+          </label>
+          <label>密码
+            <input id="auth-password" type="password" autocomplete="current-password" minlength="6" maxlength="200" required>
+          </label>
+          <div class="form-actions">
+            <button id="login-button" class="button button-primary" type="submit" value="login">登录</button>
+            <button id="register-button" class="button" type="submit" value="register">注册新用户</button>
+            <span id="auth-message" class="muted" role="status" aria-live="polite"></span>
+          </div>
+        </form>
+      </section>
 
       <section id="settings-panel" class="panel settings-panel" hidden>
         <div class="section-heading">

@@ -71,6 +71,16 @@ h2 { margin: 0; font-size: 19px; letter-spacing: -.025em; }
 .status-dot { color: var(--muted); font-size: 12px; }
 .status-dot.ready { color: var(--green); }
 
+.user-area { display: flex; align-items: center; gap: 10px; }
+.current-user { color: var(--ink); font-size: 13px; font-weight: 600; }
+.auth-panel { max-width: 520px; margin: 0 auto 24px; padding: 22px; }
+.auth-panel .section-heading { margin-bottom: 12px; }
+.auth-grid { display: grid; gap: 13px; margin-top: 14px; }
+.auth-grid label { display: grid; gap: 7px; color: var(--ink); font-size: 12px; font-weight: 600; }
+.auth-grid input { width: 100%; height: 40px; padding: 0 11px; border: 1px solid var(--line); border-radius: 9px; background: white; color: var(--ink); outline: none; }
+.auth-grid input:focus { border-color: var(--green); }
+body[data-auth="locked"] .app-shell > :not(header):not(#auth-panel):not(#settings-panel) { display: none; }
+
 .dashboard { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 18px; align-items: start; }
 .lesson-panel, .study-panel { min-height: 440px; padding: 22px; }
 .lesson-panel .section-heading, .study-panel .section-heading { margin-bottom: 20px; }

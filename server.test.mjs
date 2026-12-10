@@ -1,4 +1,4 @@
-import test from "node:test";
+﻿import test from "node:test";
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -14,6 +14,7 @@ import {
   openAIBaseUrl,
   parseJsonContent,
 } from "./server.mjs";
+import { VocabularyStore } from "./storage.mjs";
 import { selectedPages } from "./public/page-range.mjs";
 import { matchesQuizAnswer } from "./public/quiz.mjs";
 import { bookName, wordsForBook } from "./public/library.mjs";
@@ -526,14 +527,30 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   });
   const appUrl = `http://127.0.0.1:${app.address().port}`;
   const upstreamUrl = `http://127.0.0.1:${upstream.address().port}`;
-  const initialSettings = await fetch(`${appUrl}/api/settings`);
+  const registration = await fetch(`${appUrl}/api/auth/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "tester", password: "secret123" }),
+  });
+  assert.equal(registration.status, 201);
+  const registrationBody = await registration.json();
+  assert.equal(registrationBody.user.username, "tester");
+  assert.match(registrationBody.user.id, /^[0-9a-f-]{36}$/);
+  const sessionCookie = registration.headers.getSetCookie()[0].split(";")[0];
+  const authFetch = (url, options = {}) => fetch(url, {
+    ...options,
+    headers: { ...(options.headers || {}), cookie: sessionCookie },
+  });
+  const unauthenticatedWords = await fetch(`${appUrl}/api/words`);
+  assert.equal(unauthenticatedWords.status, 401);
+  const initialSettings = await authFetch(`${appUrl}/api/settings`);
   const initialSettingsBody = await initialSettings.json();
   assert.equal(initialSettingsBody.prompt, DEFAULT_EXTRACTION_PROMPT);
   assert.equal(initialSettingsBody.reasoningEffort, "default");
-  const settingsPage = await fetch(`${appUrl}/`);
+  const settingsPage = await authFetch(`${appUrl}/`);
   assert.match(await settingsPage.text(), /id="api-reasoning-effort"/);
   for (const path of ["/", "/app.js", "/batch-queue.mjs", "/page-range.mjs", "/library.mjs", "/review.mjs", "/quiz.mjs", "/csv.mjs", "/stats.mjs", "/backup.mjs", "/vendor/pdf.mjs", "/vendor/pdf.worker.mjs"]) {
-    const response = await fetch(`${appUrl}${path}`);
+    const response = await authFetch(`${appUrl}${path}`);
     assert.equal(response.status, 200, path);
     await response.arrayBuffer();
   }
@@ -543,7 +560,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     { type: "messages", path: "/v1/messages" },
   ];
   for (const { type, path } of apiTypes) {
-    const settings = await fetch(`${appUrl}/api/settings`, {
+    const settings = await authFetch(`${appUrl}/api/settings`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -555,7 +572,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     assert.equal(savedSettings.apiType, type);
     assert.equal(savedSettings.reasoningEffort, "high");
     assert.equal(savedSettings.prompt, DEFAULT_EXTRACTION_PROMPT);
-    const parsed = await fetch(`${appUrl}/api/parse`, {
+    const parsed = await authFetch(`${appUrl}/api/parse`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ pages: [{ page: 12, text: "教材词汇表", image: "data:image/jpeg;base64,Zm9v" }] }),
@@ -602,7 +619,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
       assert.equal(requestBody.messages[0].content.some((part) => part.type === "image" && part.source.data === "Zm9v"), true);
     }
   }
-  const parallelSettings = await fetch(`${appUrl}/api/settings`, {
+  const parallelSettings = await authFetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -610,25 +627,25 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     }),
   });
   assert.equal(parallelSettings.status, 200);
-  const createdJob = await fetch(`${appUrl}/api/parse/jobs`, {
+  const createdJob = await authFetch(`${appUrl}/api/parse/jobs`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ totalBatches: 5, concurrency: 3 }),
   });
   assert.equal(createdJob.status, 201);
   const { jobId } = await createdJob.json();
-  const batchUploads = await Promise.all(Array.from({ length: 5 }, (_, index) => fetch(`${appUrl}/api/parse/jobs/${jobId}/batches`, {
+  const batchUploads = await Promise.all(Array.from({ length: 5 }, (_, index) => authFetch(`${appUrl}/api/parse/jobs/${jobId}/batches`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ index, pages: [{ page: index + 1, image: "data:image/jpeg;base64,Zm9v" }] }),
   })));
   assert.ok(batchUploads.every((response) => response.status === 202));
-  const finalizedJob = await fetch(`${appUrl}/api/parse/jobs/${jobId}/finish`, { method: "POST" });
+  const finalizedJob = await authFetch(`${appUrl}/api/parse/jobs/${jobId}/finish`, { method: "POST" });
   assert.equal(finalizedJob.status, 200);
   let jobStatus = await finalizedJob.json();
   while (!jobStatus.complete) {
     await new Promise((resolve) => setTimeout(resolve, 10));
-    const statusResponse = await fetch(`${appUrl}/api/parse/jobs/${jobId}`);
+    const statusResponse = await authFetch(`${appUrl}/api/parse/jobs/${jobId}`);
     assert.equal(statusResponse.status, 200);
     jobStatus = await statusResponse.json();
   }
@@ -636,11 +653,11 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   assert.equal(jobStatus.completedBatches, 5);
   assert.equal(jobStatus.failedBatches, 0);
   assert.deepEqual(jobStatus.results.map((result) => result.index), [0, 1, 2, 3, 4]);
-  const deletedJob = await fetch(`${appUrl}/api/parse/jobs/${jobId}`, { method: "DELETE" });
+  const deletedJob = await authFetch(`${appUrl}/api/parse/jobs/${jobId}`, { method: "DELETE" });
   assert.equal(deletedJob.status, 200);
-  assert.equal((await fetch(`${appUrl}/api/parse/jobs/${jobId}`)).status, 404);
+  assert.equal((await authFetch(`${appUrl}/api/parse/jobs/${jobId}`)).status, 404);
 
-  const failureSettings = await fetch(`${appUrl}/api/settings`, {
+  const failureSettings = await authFetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -648,7 +665,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     }),
   });
   assert.equal(failureSettings.status, 200);
-  const partialJobResponse = await fetch(`${appUrl}/api/parse/jobs`, {
+  const partialJobResponse = await authFetch(`${appUrl}/api/parse/jobs`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ totalBatches: 2, concurrency: 2 }),
@@ -657,26 +674,26 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   const partialUploads = await Promise.all([
     { index: 0, image: "data:image/jpeg;base64,Zm9v" },
     { index: 1, image: "data:image/jpeg;base64,ZmFpbA==" },
-  ].map(({ index, image }) => fetch(`${appUrl}/api/parse/jobs/${partialJobId}/batches`, {
+  ].map(({ index, image }) => authFetch(`${appUrl}/api/parse/jobs/${partialJobId}/batches`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ index, pages: [{ page: index + 1, image }] }),
   })));
   assert.ok(partialUploads.every((response) => response.status === 202));
-  const partialFinishResponse = await fetch(`${appUrl}/api/parse/jobs/${partialJobId}/finish`, { method: "POST" });
+  const partialFinishResponse = await authFetch(`${appUrl}/api/parse/jobs/${partialJobId}/finish`, { method: "POST" });
   let partialStatus = await partialFinishResponse.json();
   while (!partialStatus.complete) {
     await new Promise((resolve) => setTimeout(resolve, 10));
-    partialStatus = await (await fetch(`${appUrl}/api/parse/jobs/${partialJobId}`)).json();
+    partialStatus = await (await authFetch(`${appUrl}/api/parse/jobs/${partialJobId}`)).json();
   }
   assert.equal(partialStatus.completedBatches, 2);
   assert.equal(partialStatus.failedBatches, 1);
   assert.equal(partialStatus.results[0].index, 0);
   assert.equal(partialStatus.results[1].index, 1);
   assert.match(partialStatus.results[1].error, /Rejected test batch/);
-  await fetch(`${appUrl}/api/parse/jobs/${partialJobId}`, { method: "DELETE" });
+  await authFetch(`${appUrl}/api/parse/jobs/${partialJobId}`, { method: "DELETE" });
 
-  const retrySettings = await fetch(`${appUrl}/api/settings`, {
+  const retrySettings = await authFetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -685,7 +702,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   });
   assert.equal(retrySettings.status, 200);
   const beforeRetry = received.length;
-  const retriedParse = await fetch(`${appUrl}/api/parse`, {
+  const retriedParse = await authFetch(`${appUrl}/api/parse`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ pages: [{ page: 12, image: "data:image/jpeg;base64,Zm9v" }] }),
@@ -693,7 +710,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   assert.equal(retriedParse.status, 200);
   assert.equal(received.length, beforeRetry + 2);
   assert.equal(transientFailures.get("retry-once"), 2);
-  const timeoutSettings = await fetch(`${appUrl}/api/settings`, {
+  const timeoutSettings = await authFetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -702,7 +719,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   });
   assert.equal(timeoutSettings.status, 200);
   const beforeTimeoutRetry = received.length;
-  const retriedTimeout = await fetch(`${appUrl}/api/parse`, {
+  const retriedTimeout = await authFetch(`${appUrl}/api/parse`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ pages: [{ page: 12, image: "data:image/jpeg;base64,Zm9v" }] }),
@@ -710,7 +727,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   assert.equal(retriedTimeout.status, 200);
   assert.equal(received.length, beforeTimeoutRetry + 2);
   assert.equal(timeoutFailures.get("timeout-once"), 2);
-  const invalidEffort = await fetch(`${appUrl}/api/settings`, {
+  const invalidEffort = await authFetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -718,7 +735,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     }),
   });
   assert.equal(invalidEffort.status, 400);
-  const unsupportedChatEffort = await fetch(`${appUrl}/api/settings`, {
+  const unsupportedChatEffort = await authFetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -726,7 +743,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     }),
   });
   assert.equal(unsupportedChatEffort.status, 400);
-  const maximumChatEffort = await fetch(`${appUrl}/api/settings`, {
+  const maximumChatEffort = await authFetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -734,14 +751,14 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
     }),
   });
   assert.equal(maximumChatEffort.status, 200);
-  const maximumParse = await fetch(`${appUrl}/api/parse`, {
+  const maximumParse = await authFetch(`${appUrl}/api/parse`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ pages: [{ page: 12, image: "data:image/jpeg;base64,Zm9v" }] }),
   });
   assert.equal(maximumParse.status, 200);
   assert.equal(received.at(-1).body.reasoning_effort, "max");
-  const rejectedSettings = await fetch(`${appUrl}/api/settings`, {
+  const rejectedSettings = await authFetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -750,7 +767,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   });
   assert.equal(rejectedSettings.status, 200);
   const requestsBeforeRejection = received.length;
-  const rejectedResponse = await fetch(`${appUrl}/api/parse`, {
+  const rejectedResponse = await authFetch(`${appUrl}/api/parse`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ pages: [{ page: 12, image: "data:image/jpeg;base64,Zm9v" }] }),
@@ -760,7 +777,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   assert.equal(received.length, requestsBeforeRejection + 1);
   assert.equal(received.at(-1).url, "/v1/responses");
 
-  const updatedSettings = await fetch(`${appUrl}/api/settings`, {
+  const updatedSettings = await authFetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -771,7 +788,7 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   assert.equal(updatedSettings.status, 200);
   assert.equal((await updatedSettings.json()).prompt, "自定义提示词：只识别清单中的单词。");
   await assert.rejects(readFile(settingsPath), { code: "ENOENT" });
-  const rejectedPrompt = await fetch(`${appUrl}/api/settings`, {
+  const rejectedPrompt = await authFetch(`${appUrl}/api/settings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -781,35 +798,35 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   });
   assert.equal(rejectedPrompt.status, 400);
   const words = [{ id: "word-1", book: "教材", lesson: "第1课", word: "勉強", reading: "べんきょう", dueAt: 123 }];
-  const savedWords = await fetch(`${appUrl}/api/words`, {
+  const savedWords = await authFetch(`${appUrl}/api/words`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ words }),
   });
   assert.equal(savedWords.status, 200);
-  assert.deepEqual((await (await fetch(`${appUrl}/api/words`)).json()).words, words);
+  assert.deepEqual((await (await authFetch(`${appUrl}/api/words`)).json()).words, words);
   const lessonMaterials = [
     { id: "example-1", book: "教材", lesson: "第1课", kind: "example", japanese: "これは本です。", reading: "", meaning: "这是书。", page: 12 },
     { id: "grammar-1", book: "教材", lesson: "第1课", kind: "grammar", pattern: "〜は〜です", meaning: "表示判断", formation: "", explanation: "", page: 12 },
   ];
-  const savedLibrary = await fetch(`${appUrl}/api/library`, {
+  const savedLibrary = await authFetch(`${appUrl}/api/library`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ words, lessonMaterials }),
   });
   assert.equal(savedLibrary.status, 200);
-  assert.deepEqual(await (await fetch(`${appUrl}/api/lesson-materials`)).json(), { lessonMaterials });
-  const invalidLibrary = await fetch(`${appUrl}/api/library`, {
+  assert.deepEqual(await (await authFetch(`${appUrl}/api/lesson-materials`)).json(), { lessonMaterials });
+  const invalidLibrary = await authFetch(`${appUrl}/api/library`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ words: [], lessonMaterials: [{ ...lessonMaterials[0], id: "" }] }),
   });
   assert.equal(invalidLibrary.status, 400);
-  assert.deepEqual(await (await fetch(`${appUrl}/api/words`)).json(), { words });
+  assert.deepEqual(await (await authFetch(`${appUrl}/api/words`)).json(), { words });
   restartedApp = createAppServer({ settingsPath, databasePath });
   await new Promise((resolve) => restartedApp.listen(0, "127.0.0.1", resolve));
   const restartedUrl = `http://127.0.0.1:${restartedApp.address().port}`;
-  const persistedSettings = await fetch(`${restartedUrl}/api/settings`);
+  const persistedSettings = await authFetch(`${restartedUrl}/api/settings`);
   const persisted = await persistedSettings.json();
   assert.equal(persisted.configured, true);
   assert.equal(persisted.apiType, "messages");
@@ -817,9 +834,9 @@ test("serves the app and supports Chat Completions, Responses, and Anthropic Mes
   assert.equal(persisted.reasoningEffort, "medium");
   assert.equal(persisted.prompt, "自定义提示词：只识别清单中的单词。");
   assert.equal("apiKey" in persisted, false);
-  assert.deepEqual((await (await fetch(`${restartedUrl}/api/words`)).json()).words, words);
-  assert.deepEqual((await (await fetch(`${restartedUrl}/api/lesson-materials`)).json()).lessonMaterials, lessonMaterials);
-  const persistedParse = await fetch(`${restartedUrl}/api/parse`, {
+  assert.deepEqual((await (await authFetch(`${restartedUrl}/api/words`)).json()).words, words);
+  assert.deepEqual((await (await authFetch(`${restartedUrl}/api/lesson-materials`)).json()).lessonMaterials, lessonMaterials);
+  const persistedParse = await authFetch(`${restartedUrl}/api/parse`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ pages: [{ page: 12, image: "data:image/jpeg;base64,Zm9v" }] }),
@@ -877,11 +894,22 @@ test("migrates legacy vocabulary only into an empty database and preserves it ac
   });
 
   const appUrl = `http://127.0.0.1:${app.address().port}`;
+  const registration = await fetch(`${appUrl}/api/auth/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "owner", password: "secret123" }),
+  });
+  assert.equal(registration.status, 201);
+  const sessionCookie = registration.headers.getSetCookie()[0].split(";")[0];
+  const authFetch = (url, options = {}) => fetch(url, {
+    ...options,
+    headers: { ...(options.headers || {}), cookie: sessionCookie },
+  });
   const legacyWords = [
     { id: "legacy-1", book: "旧教材", lesson: "第1课", word: "勉強", dueAt: 100 },
     { id: "legacy-2", book: "旧教材", lesson: "第2课", word: "先生", reviewCount: 3 },
   ];
-  const migration = await fetch(`${appUrl}/api/words/migrate`, {
+  const migration = await authFetch(`${appUrl}/api/words/migrate`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ words: legacyWords }),
@@ -889,45 +917,171 @@ test("migrates legacy vocabulary only into an empty database and preserves it ac
   assert.equal(migration.status, 200);
   assert.deepEqual(await migration.json(), { migrated: true, words: legacyWords });
 
-  const rejectedOverwrite = await fetch(`${appUrl}/api/words/migrate`, {
+  const rejectedOverwrite = await authFetch(`${appUrl}/api/words/migrate`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ words: [{ id: "stale", word: "旧数据" }] }),
   });
   assert.equal((await rejectedOverwrite.json()).migrated, false);
 
-  const invalidReplacement = await fetch(`${appUrl}/api/words`, {
+  const invalidReplacement = await authFetch(`${appUrl}/api/words`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ words: [{ id: "duplicate", word: "猫" }, { id: "duplicate", word: "犬" }] }),
   });
   assert.equal(invalidReplacement.status, 400);
-  assert.deepEqual((await (await fetch(`${appUrl}/api/words`)).json()).words, legacyWords);
+  assert.deepEqual((await (await authFetch(`${appUrl}/api/words`)).json()).words, legacyWords);
 
   await new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve()));
   restartedApp = createAppServer({ settingsPath: join(dataDir, "settings.json"), databasePath });
   await new Promise((resolve) => restartedApp.listen(0, "127.0.0.1", resolve));
   const restartedUrl = `http://127.0.0.1:${restartedApp.address().port}`;
-  assert.deepEqual((await (await fetch(`${restartedUrl}/api/words`)).json()).words, legacyWords);
+  assert.deepEqual((await (await authFetch(`${restartedUrl}/api/words`)).json()).words, legacyWords);
 
   const existingDatabasePath = join(dataDir, "existing.sqlite");
   existingApp = createAppServer({ settingsPath: join(dataDir, "settings.json"), databasePath: existingDatabasePath });
   await new Promise((resolve) => existingApp.listen(0, "127.0.0.1", resolve));
   const existingUrl = `http://127.0.0.1:${existingApp.address().port}`;
+  const existingRegistration = await fetch(`${existingUrl}/api/auth/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "owner2", password: "secret123" }),
+  });
+  assert.equal(existingRegistration.status, 201);
+  const existingCookie = existingRegistration.headers.getSetCookie()[0].split(";")[0];
   const currentWords = [{ id: "current", book: "新教材", lesson: "第1课", word: "猫" }];
   const putWords = (url, words) => fetch(url, {
     method: "PUT",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", cookie: existingCookie },
     body: JSON.stringify({ words }),
   });
   const migrateWords = (url) => fetch(`${url}/api/words/migrate`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", cookie: existingCookie },
     body: JSON.stringify({ words: legacyWords }),
   });
   await putWords(`${existingUrl}/api/words`, currentWords);
   assert.equal((await (await migrateWords(existingUrl)).json()).migrated, false);
   await putWords(`${existingUrl}/api/words`, []);
   assert.equal((await (await migrateWords(existingUrl)).json()).migrated, false);
-  assert.deepEqual((await (await fetch(`${existingUrl}/api/words`)).json()).words, []);
+  assert.deepEqual((await (await fetch(`${existingUrl}/api/words`, { headers: { cookie: existingCookie } })).json()).words, []);
+});
+
+test("shares the library but separates learning progress per user", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "japanese-vocabulary-users-"));
+  const databasePath = join(dataDir, "vocabulary.sqlite");
+  const app = createAppServer({ settingsPath: join(dataDir, "settings.json"), databasePath });
+  await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const appUrl = `http://127.0.0.1:${app.address().port}`;
+  const register = async (username, password) => {
+    const response = await fetch(`${appUrl}/api/auth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    return { status: response.status, cookie: response.headers.getSetCookie()[0]?.split(";")[0] || "" };
+  };
+  const alice = await register("alice", "secret123");
+  assert.equal(alice.status, 201);
+  const bob = await register("bob", "secret456");
+  assert.equal(bob.status, 201);
+  assert.equal((await register("ALICE", "secret789")).status, 409);
+  const wrongPassword = await fetch(`${appUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "alice", password: "wrong-password" }),
+  });
+  assert.equal(wrongPassword.status, 401);
+  const relogin = await fetch(`${appUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "alice", password: "secret123" }),
+  });
+  assert.equal(relogin.status, 200);
+
+  const sharedWords = [
+    { id: "w1", book: "公共教材", lesson: "第1课", word: "猫", reading: "ねこ" },
+    { id: "w2", book: "公共教材", lesson: "第1课", word: "犬", reading: "いぬ" },
+  ];
+  const aliceWordsPayload = sharedWords.map((word) =>
+    word.id === "w1" ? { ...word, reviewCount: 4, mistakeCount: 2, needsPractice: true, dueAt: 123 } : word);
+  const saved = await fetch(`${appUrl}/api/words`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", cookie: alice.cookie },
+    body: JSON.stringify({ words: aliceWordsPayload }),
+  });
+  assert.equal(saved.status, 200);
+
+  const aliceView = (await (await fetch(`${appUrl}/api/words`, { headers: { cookie: alice.cookie } })).json()).words;
+  assert.deepEqual(aliceView.find((word) => word.id === "w1"), aliceWordsPayload[0]);
+  const bobView = (await (await fetch(`${appUrl}/api/words`, { headers: { cookie: bob.cookie } })).json()).words;
+  assert.deepEqual(bobView, sharedWords);
+
+  const bobSaved = await fetch(`${appUrl}/api/words`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", cookie: bob.cookie },
+    body: JSON.stringify({ words: sharedWords.map((word) => word.id === "w2" ? { ...word, mistakeCount: 9 } : word) }),
+  });
+  assert.equal(bobSaved.status, 200);
+  const aliceAfter = (await (await fetch(`${appUrl}/api/words`, { headers: { cookie: alice.cookie } })).json()).words;
+  assert.equal(aliceAfter.find((word) => word.id === "w1").reviewCount, 4);
+  assert.equal(aliceAfter.find((word) => word.id === "w2").mistakeCount, undefined);
+
+  const deleted = await fetch(`${appUrl}/api/words`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", cookie: alice.cookie },
+    body: JSON.stringify({ words: [sharedWords[0]] }),
+  });
+  assert.equal(deleted.status, 200);
+  const bobAfterDelete = (await (await fetch(`${appUrl}/api/words`, { headers: { cookie: bob.cookie } })).json()).words;
+  assert.deepEqual(bobAfterDelete, [sharedWords[0]]);
+});
+
+test("first registered user inherits existing embedded learning progress", async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "japanese-vocabulary-inherit-"));
+  const databasePath = join(dataDir, "vocabulary.sqlite");
+  const seed = new VocabularyStore(databasePath);
+  seed.replaceWords([
+    { id: "old-1", book: "旧教材", lesson: "第1课", word: "水", reviewCount: 7, dueAt: 555, needsPractice: true },
+    { id: "old-2", book: "旧教材", lesson: "第1课", word: "火" },
+  ]);
+  seed.close();
+  const app = createAppServer({ settingsPath: join(dataDir, "settings.json"), databasePath });
+  await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise((resolve, reject) => app.close((error) => error ? reject(error) : resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const appUrl = `http://127.0.0.1:${app.address().port}`;
+  const first = await fetch(`${appUrl}/api/auth/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "first", password: "secret123" }),
+  });
+  assert.equal(first.status, 201);
+  const firstCookie = first.headers.getSetCookie()[0].split(";")[0];
+  const firstWords = (await (await fetch(`${appUrl}/api/words`, { headers: { cookie: firstCookie } })).json()).words;
+  assert.deepEqual(firstWords.find((word) => word.id === "old-1"), {
+    id: "old-1", book: "旧教材", lesson: "第1课", word: "水", reviewCount: 7, dueAt: 555, needsPractice: true,
+  });
+  assert.deepEqual(firstWords.find((word) => word.id === "old-2"), {
+    id: "old-2", book: "旧教材", lesson: "第1课", word: "火",
+  });
+
+  const second = await fetch(`${appUrl}/api/auth/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "second", password: "secret456" }),
+  });
+  assert.equal(second.status, 201);
+  const secondCookie = second.headers.getSetCookie()[0].split(";")[0];
+  const secondWords = (await (await fetch(`${appUrl}/api/words`, { headers: { cookie: secondCookie } })).json()).words;
+  assert.deepEqual(secondWords, [
+    { id: "old-1", book: "旧教材", lesson: "第1课", word: "水" },
+    { id: "old-2", book: "旧教材", lesson: "第1课", word: "火" },
+  ]);
 });

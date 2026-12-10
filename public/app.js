@@ -29,6 +29,8 @@ const elements = Object.fromEntries([
   "tts-controls", "tts-voice", "tts-rate", "tts-preview", "tts-status",
   "study-content", "export-button", "daily-progress-label", "daily-progress", "daily-goal-input",
   "save-daily-goal", "daily-goal-status", "storage-status", "export-legacy-button",
+  "auth-panel", "auth-form", "auth-username", "auth-password", "auth-message",
+  "user-area", "current-user", "logout-button",
 ].map((id) => [id, document.getElementById(id)]));
 
 const apiTypePresets = {
@@ -1189,6 +1191,27 @@ async function clearLibrary() {
   renderStudy();
 }
 
+let currentUser = null;
+
+function setAuthState(user) {
+  currentUser = user;
+  document.body.dataset.auth = user ? "open" : "locked";
+  elements["auth-panel"].hidden = Boolean(user);
+  elements["user-area"].hidden = !user;
+  elements["current-user"].textContent = user ? user.username : "";
+}
+
+function lockForAuth(message) {
+  setAuthState(null);
+  databaseReady = false;
+  words = [];
+  lessonMaterials = [];
+  if (message) {
+    elements["auth-message"].textContent = message;
+    elements["auth-message"].classList.add("error-text");
+  }
+}
+
 async function api(path, body, method) {
   const response = await fetch(path, {
     method: method || (body === undefined ? "GET" : "POST"),
@@ -1196,6 +1219,9 @@ async function api(path, body, method) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const result = await response.json();
+  if (response.status === 401 && !path.startsWith("/api/auth/")) {
+    lockForAuth("登录已过期或需要登录，请重新登录后继续。");
+  }
   if (!response.ok) throw new Error(result.error || `请求失败（${response.status}）`);
   return result;
 }
@@ -1218,6 +1244,33 @@ async function loadSettings() {
     elements["settings-status"].textContent = "服务未连接";
   }
 }
+
+elements["auth-form"].addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const action = event.submitter?.value === "register" ? "register" : "login";
+  const username = elements["auth-username"].value.trim();
+  const password = elements["auth-password"].value;
+  elements["auth-message"].textContent = "";
+  elements["auth-message"].classList.remove("error-text");
+  try {
+    const result = await api(`/api/auth/${action}`, { username, password });
+    setAuthState(result.user);
+    elements["auth-password"].value = "";
+    initializeWords();
+  } catch (error) {
+    elements["auth-message"].textContent = error.message;
+    elements["auth-message"].classList.add("error-text");
+  }
+});
+
+elements["logout-button"].addEventListener("click", async () => {
+  try {
+    await api("/api/auth/logout", {}, "POST");
+  } catch {
+    // 无论服务端是否确认，都回到登录界面。
+  }
+  location.reload();
+});
 
 elements["settings-toggle"].addEventListener("click", () => {
   elements["settings-panel"].hidden = !elements["settings-panel"].hidden;
@@ -1723,5 +1776,15 @@ elements["export-legacy-button"].addEventListener("click", () => {
 
 renderLibrary();
 initializeTtsControls();
-loadSettings();
-initializeWords();
+
+async function initializeApp() {
+  loadSettings();
+  try {
+    const me = await api("/api/auth/me");
+    setAuthState(me.user);
+    initializeWords();
+  } catch {
+    setAuthState(null);
+  }
+}
+initializeApp();
