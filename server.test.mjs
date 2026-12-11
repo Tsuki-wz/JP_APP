@@ -256,14 +256,34 @@ test("merges JSON backups without replacing existing entries or duplicating word
     { id: "duplicate-id", book: "教材", lesson: "第2課", word: "学校", reading: "がっこう" },
   ], () => ids.shift());
 
-  assert.equal(result.added, 2);
-  assert.equal(result.skipped, 2);
+  assert.equal(result.added, 3);
+  assert.equal(result.skipped, 1);
   assert.deepEqual(result.words.map(({ id, word }) => [id, word]), [
     ["shared-id", "勉強"],
     ["reassigned-id", "先生"],
     ["generated-id", "学校"],
   ]);
   assert.throws(() => mergeVocabulary(current, [{ meaning: "缺少日语单词" }]), /无效词条/);
+});
+
+test("deduplicates vocabulary when one reading is missing and enriches blank fields", () => {
+  const current = [{ id: "existing", book: "教材", lesson: "第1課", word: "机", reading: "", meaning: "" }];
+  const result = mergeVocabulary(current, [
+    { book: "教材", lesson: "第1課", word: "机", reading: "つくえ", meaning: "桌子" },
+    { book: "教材", lesson: "第1課", word: "中", reading: "なか", meaning: "中间" },
+    { book: "教材", lesson: "第1課", word: "中", reading: "ちゅう", meaning: "正在……中" },
+    { book: "教材", lesson: "第1課", word: "中", reading: "", meaning: "" },
+  ], () => "new-id");
+
+  assert.equal(result.added, 2);
+  assert.equal(result.skipped, 2);
+  assert.equal(result.words[0].reading, "つくえ");
+  assert.equal(result.words[0].meaning, "桌子");
+  assert.deepEqual(result.words.slice(1).map(({ word, reading }) => [word, reading]), [
+    ["中", "なか"],
+    ["中", "ちゅう"],
+    ["中", ""],
+  ]);
 });
 
 test("merges lesson materials from backups without duplicating matching content", () => {

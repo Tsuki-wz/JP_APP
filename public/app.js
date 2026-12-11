@@ -5,7 +5,14 @@ import { dueWords, matchesStudyAnswer, nextIntervalDays, scheduleReview } from "
 import { parseVocabularyCsv } from "/csv.mjs";
 import { matchesQuizAnswer } from "/quiz.mjs";
 import { dailyStudyStats, recordWritingAnswer, vocabularyProgress, weakVocabularyCount, writingAnswerAccuracy } from "/stats.mjs";
-import { mergeLessonMaterials, mergeVocabulary } from "/backup.mjs";
+import {
+  addVocabularyDuplicateEntry,
+  createVocabularyDuplicateIndex,
+  enrichVocabularyWord,
+  findVocabularyDuplicate,
+  mergeLessonMaterials,
+  mergeVocabulary,
+} from "/backup.mjs";
 import { runBatchWorkers } from "/batch-queue.mjs";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/vendor/pdf.worker.mjs";
@@ -1776,11 +1783,7 @@ function renderReview(items, materials = []) {
     let skippedMaterials = 0;
     let incomplete = 0;
     const nextWords = [...words];
-    const wordKeys = new Map(words.map((word, index) => [JSON.stringify([
-      bookName(word), lessonName(word),
-      String(word.word || "").trim().toLocaleLowerCase(),
-      String(word.reading || "").trim(),
-    ]), index]));
+    const wordKeys = createVocabularyDuplicateIndex(words);
     elements["review-area"].querySelectorAll("tr[data-review-kind]").forEach((row) => {
       const get = (field) => row.querySelector(`[data-field="${field}"]`);
       if (!get("selected").checked) return;
@@ -1801,24 +1804,20 @@ function renderReview(items, materials = []) {
           incomplete += 1;
           return;
         }
-        const key = JSON.stringify([item.book, item.lesson, item.word.toLocaleLowerCase(), item.reading]);
-        if (wordKeys.has(key)) {
+        const existingIndex = findVocabularyDuplicate(wordKeys, nextWords, item);
+        if (existingIndex >= 0) {
           skippedWords += 1;
-          const existingIndex = wordKeys.get(key);
-          if ((item.example && !nextWords[existingIndex].example)
-            || (item.exampleMeaning && !nextWords[existingIndex].exampleMeaning)) {
-            nextWords[existingIndex] = {
-              ...nextWords[existingIndex],
-              ...(item.example && !nextWords[existingIndex].example ? { example: item.example } : {}),
-              ...(item.exampleMeaning && !nextWords[existingIndex].exampleMeaning ? { exampleMeaning: item.exampleMeaning } : {}),
-            };
+          const enriched = enrichVocabularyWord(nextWords[existingIndex], item);
+          if (Object.keys(enriched).some((field) => enriched[field] !== nextWords[existingIndex][field])) {
+            nextWords[existingIndex] = enriched;
             enrichedWords += 1;
           }
         }
         else {
           const newWord = { ...item, id: crypto.randomUUID(), dueAt: Date.now() };
-          wordKeys.set(key, nextWords.length);
+          const newIndex = nextWords.length;
           nextWords.push(newWord);
+          addVocabularyDuplicateEntry(wordKeys, newWord, newIndex);
           imported.push(newWord);
         }
         return;
@@ -1869,7 +1868,7 @@ function renderReview(items, materials = []) {
       if (!saved) return;
       activeBook = imported[0]?.book || importedMaterials[0]?.book || activeBook;
     }
-    setImportStatus(`已加入 ${imported.length} 个新词条和 ${importedMaterials.length} 项课程资料；为 ${enrichedWords} 个已有词条补充了例句，跳过重复词条 ${skippedWords} 个、课程资料 ${skippedMaterials} 项，忽略不完整项 ${incomplete} 项。`);
+    setImportStatus(`已加入 ${imported.length} 个新词条和 ${importedMaterials.length} 项课程资料；补全 ${enrichedWords} 个已有词条的信息，跳过重复词条 ${skippedWords} 个、课程资料 ${skippedMaterials} 项，忽略不完整项 ${incomplete} 项。`);
     elements["review-area"].replaceChildren();
     elements["import-progress"].hidden = true;
     if (imported.length) startStudy(lessonName(imported[0]));

@@ -1,16 +1,61 @@
 import { bookName } from "./library.mjs";
+import { normalizeJapaneseWord, normalizeKana } from "./review.mjs";
 
 function lessonName(word) {
   return String(word.lesson || "未分類").trim() || "未分類";
 }
 
-function duplicateKey(word) {
+function vocabularyBaseKey(word) {
   return JSON.stringify([
     bookName(word),
     lessonName(word),
-    String(word.word || "").trim().toLocaleLowerCase(),
-    String(word.reading || "").trim(),
+    normalizeJapaneseWord(word.word),
   ]);
+}
+
+function reading(word) {
+  return normalizeKana(word.reading || "");
+}
+
+export function createVocabularyDuplicateIndex(words) {
+  const index = new Map();
+  words.forEach((word, wordIndex) => {
+    const key = vocabularyBaseKey(word);
+    const entries = index.get(key) || [];
+    entries.push(wordIndex);
+    index.set(key, entries);
+  });
+  return index;
+}
+
+export function findVocabularyDuplicate(index, words, item) {
+  const candidates = (index.get(vocabularyBaseKey(item)) || [])
+    .map((wordIndex) => ({ word: words[wordIndex], wordIndex }));
+  const itemReading = reading(item);
+  const matchingReadings = new Set(candidates.map(({ word }) => reading(word)).filter(Boolean));
+  const exactMatches = candidates.filter(({ word }) => reading(word) === itemReading);
+  if (itemReading && exactMatches.length) return exactMatches[0].wordIndex;
+  if (itemReading && (matchingReadings.size > 1 || (matchingReadings.size === 1 && !matchingReadings.has(itemReading)))) return -1;
+  if (!itemReading && matchingReadings.size > 1) return exactMatches[0]?.wordIndex ?? -1;
+  const compatible = candidates.filter(({ word }) => !reading(word) || !itemReading);
+  return compatible[0]?.wordIndex ?? -1;
+}
+
+export function enrichVocabularyWord(existing, incoming) {
+  const enriched = { ...existing };
+  for (const field of ["reading", "meaning", "partOfSpeech", "example", "exampleMeaning", "mnemonic"]) {
+    if (!String(enriched[field] || "").trim() && String(incoming[field] || "").trim()) {
+      enriched[field] = incoming[field];
+    }
+  }
+  return enriched;
+}
+
+export function addVocabularyDuplicateEntry(index, word, wordIndex) {
+  const key = vocabularyBaseKey(word);
+  const entries = index.get(key) || [];
+  entries.push(wordIndex);
+  index.set(key, entries);
 }
 
 export function mergeVocabulary(currentWords, backupWords, createId = () => crypto.randomUUID()) {
@@ -19,7 +64,7 @@ export function mergeVocabulary(currentWords, backupWords, createId = () => cryp
 
   const words = [...currentWords];
   const ids = new Set(words.map((word) => word.id));
-  const entries = new Set(words.map(duplicateKey));
+  const entries = createVocabularyDuplicateIndex(words);
   let added = 0;
   let skipped = 0;
 
@@ -29,8 +74,9 @@ export function mergeVocabulary(currentWords, backupWords, createId = () => cryp
       throw new Error("备份中存在缺少日语单词的无效词条。");
     }
 
-    const key = duplicateKey(item);
-    if (entries.has(key)) {
+    const duplicateIndex = findVocabularyDuplicate(entries, words, item);
+    if (duplicateIndex >= 0) {
+      words[duplicateIndex] = enrichVocabularyWord(words[duplicateIndex], item);
       skipped += 1;
       continue;
     }
@@ -42,7 +88,7 @@ export function mergeVocabulary(currentWords, backupWords, createId = () => cryp
     const word = { ...item, id };
     words.push(word);
     ids.add(id);
-    entries.add(key);
+    addVocabularyDuplicateEntry(entries, word, words.length - 1);
     added += 1;
   }
 
